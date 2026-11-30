@@ -6,8 +6,8 @@ import rioxarray as rxr
 from WS_Mdl.core import *
 
 # %% Prep
-MdlN = 'NBr147'
-MdlN_B = 'NBr144'
+MdlN = 'NBr148'
+MdlN_B = 'NBr146'
 M = Mdl_N(MdlN)
 MB = Mdl_N(MdlN_B)  # B just for stages.
 

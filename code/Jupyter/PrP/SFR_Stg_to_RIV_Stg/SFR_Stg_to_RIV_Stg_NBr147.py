@@ -28,11 +28,20 @@ RIV_Stg_winter = clip_Mdl_area(imod.idf.open(M.Pa.Mdl / r'In\RIV\NBr49\RIV_Stg_m
 RIV_Stg_winter, SFR_Stg_winter = xra.align(RIV_Stg_winter, DS_winter, join='outer')
 RIV_Stg_summer, SFR_Stg_summer = xra.align(RIV_Stg_summer, DS_summer, join='outer')
 
+DS_winter = xra.where(SFR_Stg_winter.notnull(), SFR_Stg_winter, RIV_Stg_winter)
+DS_summer = xra.where(SFR_Stg_summer.notnull(), SFR_Stg_summer, RIV_Stg_summer)
+
 imod.idf.save(
     M.Pa.In / f'RIV/{MdlN}/RIV_Stg_main_winter_{M.MdlN}.IDF',
-    xra.where(SFR_Stg_winter.notnull(), SFR_Stg_winter, RIV_Stg_winter),
+    DS_winter,
 )
 imod.idf.save(
     M.Pa.In / f'RIV/{MdlN}/RIV_Stg_main_summer_{M.MdlN}.IDF',
-    xra.where(SFR_Stg_summer.notnull(), SFR_Stg_summer, RIV_Stg_summer),
+    DS_summer,
 )
+
+# %% Also save as TIF for check
+DS_winter.rio.to_raster(M.Pa.In / f'RIV/{MdlN}/RIV_Stg_main_winter_{M.MdlN}.TIF')
+DS_summer.rio.to_raster(M.Pa.In / f'RIV/{MdlN}/RIV_Stg_main_summer_{M.MdlN}.TIF')
+
+# %%
