@@ -220,13 +220,19 @@ def p_HD_OBS_TS(MdlN, MdlN_B=True, MdlN_Pa_MF6=None, MdlN_B_Pa_MF6=None):
     DF_OBS = DF_OBS.ws.XY_to_RC(M, x='X', y='Y')
 
     # %% 3. Read modelled HDs
+    Pa_HD_OBS = next(M.Pa.MF6.rglob('HD_OBS_Pnt*.csv'), None)
+    if Pa_HD_OBS is None:
+        raise FileNotFoundError(f"No HD_OBS_Pnt*.csv found under: {M.Pa.MF6}")
     DF_M = pd.read_csv(
-        next(iter(M.Pa.MF6.rglob('HD_OBS_Pnt*.csv'))), index_col='time'
+        Pa_HD_OBS, index_col='time'
     )  # Read CSV file containing modelled HDs. Assumes 1 matching file
     DF_M.index = pd.to_datetime(M.SP_1st) + pd.to_timedelta(DF_M.index, unit='D')
     if MB:
+        Pa_HD_OBS_B = next(MB.Pa.MF6.rglob('HD_OBS_Pnt*.csv'), None)
+        if Pa_HD_OBS_B is None:
+            raise FileNotFoundError(f"No HD_OBS_Pnt*.csv found under: {MB.Pa.MF6}")
         DF_MB = pd.read_csv(
-            next(iter(MB.Pa.MF6.rglob('HD_OBS_Pnt*.csv'))), index_col='time'
+            Pa_HD_OBS_B, index_col='time'
         )  # Read CSV file containing modelled HDs for B. Assumes 1 matching file
         DF_MB.index = pd.to_datetime(MB.SP_1st) + pd.to_timedelta(DF_MB.index, unit='D')
     sprint('🟢')
