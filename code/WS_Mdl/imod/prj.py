@@ -16,7 +16,7 @@ from WS_Mdl.core.runtime import timed_Exe
 from WS_Mdl.core.style import Sep, set_verbose, sprint
 from WS_Mdl.imod.ini import CeCes, Mdl_Dmns
 from WS_Mdl.imod.mf6.solution import moderate_settings
-from WS_Mdl.imod.msw.mete_grid import Cvt_to_AbsPa, add_missing_Cols
+from WS_Mdl.imod.msw.mete_grid import Cvt_to_AbsPa, add_missing_Cols, patch_imod_meteo_mapping
 from WS_Mdl.xr.convert import to_MBTIF as xr_to_MBTIF
 from WS_Mdl.xr.convert import to_TIF as xr_to_TIF
 
@@ -613,7 +613,12 @@ def to_TIF(MdlN, iMOD5=False):
 
 
 def _save_budget_control(save_budget, times):
-    """Convert date switches to alternating MF6 budget output settings."""
+    """Convert on/off switch dates to a time-indexed iMOD OutputControl array.
+
+    Saving starts at the first date, stops at the second, and so on. The
+    integer frequency 999 suppresses output for our one-step stress periods.
+    An object array preserves both the string settings and integer frequencies.
+    """
     if save_budget is True:
         return 'last'
     if save_budget is False:
@@ -712,7 +717,6 @@ def PrSimP(
         if 'save_flows' in Pkg.dataset:
             Pkg.dataset['save_flows'] = bool(M.Sim.save_budget)
     save_budget = _save_budget_control(M.Sim.save_budget, times)
-    save_budget = 'last' if M.Sim.save_budget is True else M.Sim.save_budget
     MF6_Mdl['oc'] = mf6.OutputControl(
         save_head=M.Sim.save_head, save_budget=save_budget, budget_file=str(M.Pa.Sim_Out / f'{M.MdlN}.CBC')
     )
@@ -722,6 +726,7 @@ def PrSimP(
     # %% ----- Load MSW Simulation
     PRJ_MSW = {'cap': PRJ_regrid.copy()['cap'], 'extra': PRJ_regrid.copy()['extra']}  # Isolate MSW keys from PRJ.
     PRJ_MSW['extra']['paths'][2][0] = Cvt_to_AbsPa(M.Pa.PRJ, PRJ)  # mete_grid.inp relative paths fix
+    patch_imod_meteo_mapping()
     MSW_Mdl = timed_Exe(
         msw.MetaSwapModel.from_imod5_data,
         PRJ_MSW,
