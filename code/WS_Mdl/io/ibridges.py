@@ -11,7 +11,7 @@ from WS_Mdl.core.defaults import Pa_WS
 from WS_Mdl.core.mdl import Mdl_N
 from WS_Mdl.core.style import VERBOSE, Sep, Sep_2, blue, bold, green, sprint, style_reset, warn
 
-__all__ = ['Dl', 'Dl_Sim_Out', 'extract_archive', 'get_Pw']
+__all__ = ['Dl', 'Dl_Sim_Out', 'Upl_Sim_Out', 'extract_archive', 'get_Pw']
 
 
 def l_Fis_Exc(Pa: Path | str, l_exceptions=['.7z', '.aux', '.xml'], verbose: bool = True):
@@ -351,9 +351,7 @@ def Dl_Sim_Out(
             if not Pa_Rmt_root.collection_exists():
                 continue
             for Pa_Rmt in Pa_Rmt_root.walk(include_base_collection=False):
-                if Pa_Rmt.dataobject_exists() and any(
-                    fnmatch(Pa_Rmt.name, pattern) for pattern in (l_patterns or [])
-                ):
+                if Pa_Rmt.dataobject_exists() and any(fnmatch(Pa_Rmt.name, pattern) for pattern in (l_patterns or [])):
                     Dl(Pa_Rmt.relative_to(Pa_Rmt_base).as_posix(), S, overwrite=overwrite, Pa_base=Pa_base)
 
         # PoP files
