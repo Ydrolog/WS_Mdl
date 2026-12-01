@@ -115,7 +115,7 @@ def Upl(
             if not Target.parent.exists():
                 Target.parent.create_collection()
             print('1/1', Target)
-            upload(l_Fi_data[0], Target, on_error=on_error)
+            upload(l_Fi_data[0], Target, on_error=on_error, overwrite=overwrite)
             sprint(Sep_2, indent=1)
     else:
         CWD_Fo = CWD / F
@@ -250,7 +250,12 @@ def Dl(
     sprint(Sep_2, indent=1)
 
 
-def Upl_Sim_Out(MdlN, l_Fi_MSW: list[str] | None = ['*tot_svat_dtgw.csv'], l_Fi_MF6: list[str] | None = ['*.lst']):
+def Upl_Sim_Out(
+    MdlN,
+    l_Fi_MSW: list[str] | None = ['*tot_svat_dtgw.csv'],
+    l_Fi_MF6: list[str] | None = ['*.lst'],
+    overwrite: bool = False,
+):
     """
     To be used after RunMng has finished running a Smk file.
     Uploads:
@@ -258,6 +263,7 @@ def Upl_Sim_Out(MdlN, l_Fi_MSW: list[str] | None = ['*tot_svat_dtgw.csv'], l_Fi_
     - Smk related files (log, temp files, DAG)
     - l_Fi_MSW files based on M.Pa.MSW
     - l_Fi_MF6 files based on M.Pa.MF6
+    Existing remote files are replaced only when overwrite=True.
     """
 
     sprint(Sep)
@@ -270,19 +276,19 @@ def Upl_Sim_Out(MdlN, l_Fi_MSW: list[str] | None = ['*tot_svat_dtgw.csv'], l_Fi_
         for pattern in l_patterns or []:
             for Pa_Fi in Pa_root.rglob(pattern):
                 Pa_base, F = _split_models_path(Pa_Fi)
-                Upl(F.as_posix(), S, overwrite=True, Pa_base=Pa_base)
+                Upl(F.as_posix(), S, overwrite=overwrite, Pa_base=Pa_base)
 
     # PoP files
     sprint(' -- Uploading PoP Out files ...', set_time=True, end='')
-    Upl(f'models/{M.alias}/PoP/Out/{MdlN}', S, overwrite=True)  # PoP Out (most important)
-    Upl(f'models/{M.alias}/PoP/In', S, overwrite=True)  # PoP Out (most important)
+    Upl(f'models/{M.alias}/PoP/Out/{MdlN}', S, overwrite=overwrite)  # PoP Out (most important)
+    Upl(f'models/{M.alias}/PoP/In', S, overwrite=overwrite)  # PoP Out (most important)
     sprint('🟢', print_time=True)
 
     # Smk files
     sprint(' -- Uploading Smk files ...', set_time=True, end='')
-    Upl(f'models/{M.alias}/code/snakemake/log', S, overwrite=True)
-    Upl(f'models/{M.alias}/code/snakemake/DAG', S, overwrite=True)
-    Upl(f'models/{M.alias}/code/snakemake/temp', S, overwrite=True)
+    Upl(f'models/{M.alias}/code/snakemake/log', S, overwrite=overwrite)
+    Upl(f'models/{M.alias}/code/snakemake/DAG', S, overwrite=overwrite)
+    Upl(f'models/{M.alias}/code/snakemake/temp', S, overwrite=overwrite)
     sprint('🟢', print_time=True)
 
     sprint(Sep)
@@ -317,12 +323,14 @@ def Dl_Sim_Out(
     *MdlNs: str,
     l_Fi_MSW: list[str] | None = ['*tot_svat_dtgw.csv'],
     l_Fi_MF6: list[str] | None = ['*.lst'],
+    overwrite: bool = False,
 ):
     """
     Downloads PoPed Out, Smk related files, and matching MSW/MF6 files for one or more MdlNs.
 
     Accepts a list, multiple positional model names, or comma-separated names.
     MSW/MF6 patterns are matched recursively against filenames in their remote collections.
+    Existing local files are replaced only when overwrite=True.
     """
 
     l_MdlN = [MdlN] if isinstance(MdlN, str) else list(MdlN)
@@ -346,18 +354,18 @@ def Dl_Sim_Out(
                 if Pa_Rmt.dataobject_exists() and any(
                     fnmatch(Pa_Rmt.name, pattern) for pattern in (l_patterns or [])
                 ):
-                    Dl(Pa_Rmt.relative_to(Pa_Rmt_base).as_posix(), S, overwrite=True, Pa_base=Pa_base)
+                    Dl(Pa_Rmt.relative_to(Pa_Rmt_base).as_posix(), S, overwrite=overwrite, Pa_base=Pa_base)
 
         # PoP files
         sprint(' -- Downloading PoP Out files ...', set_time=True)
-        Dl(f'models/{M.alias}/PoP/Out/{i}', S, overwrite=True)
-        Dl(f'models/{M.alias}/PoP/In', S, overwrite=True)
+        Dl(f'models/{M.alias}/PoP/Out/{i}', S, overwrite=overwrite)
+        Dl(f'models/{M.alias}/PoP/In', S, overwrite=overwrite)
         sprint(' -- 🟢', print_time=True)
 
         # Smk files
         sprint(' -- Downloading Smk files ...', set_time=True)
-        Dl(f'models/{M.alias}/code/snakemake/log', S, overwrite=True)
-        Dl(f'models/{M.alias}/code/snakemake/DAG', S, overwrite=True)
-        Dl(f'models/{M.alias}/code/snakemake/temp', S, overwrite=True)
+        Dl(f'models/{M.alias}/code/snakemake/log', S, overwrite=overwrite)
+        Dl(f'models/{M.alias}/code/snakemake/DAG', S, overwrite=overwrite)
+        Dl(f'models/{M.alias}/code/snakemake/temp', S, overwrite=overwrite)
         sprint(' -- 🟢', print_time=True)
         sprint(Sep)
