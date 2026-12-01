@@ -1,6 +1,7 @@
 import os
 import tarfile
 import warnings
+from fnmatch import fnmatch
 from pathlib import Path
 
 from ibridges import IrodsPath as iPa
@@ -231,9 +232,14 @@ def Dl(F: str, S: iB_session, on_error='warn', overwrite=False, subdir='research
     sprint(Sep_2, indent=1)
 
 
-def Upl_Sim_Out(MdlN):
+def Upl_Sim_Out(MdlN, l_Fi_MSW: list[str] | None = ['*tot_svat_dtgw.csv'], l_Fi_MF6: list[str] | None = ['*.lst']):
     """
-    To be used after RunMng has finished running a Smk file. Uploads only PoPed Out and Smk related files (log, temp files, DAG)
+    To be used after RunMng has finished running a Smk file.
+    Uploads:
+    - PoPed Out folder
+    - Smk related files (log, temp files, DAG)
+    - l_Fi_MSW files based on M.Pa.MSW
+    - l_Fi_MF6 files based on M.Pa.MF6
     """
 
     sprint(Sep)
@@ -242,10 +248,10 @@ def Upl_Sim_Out(MdlN):
 
     M = Mdl_N(MdlN)
 
-    # MF6 important Ins #666 finish up
-    l_Fi = []
-    for F in l_Fi:
-        Upl(f'models/{M.alias}/Sim/{MdlN}/modflow6/{F}', S, overwrite=True)
+    for Pa_root, l_patterns in ((M.Pa.MSW, l_Fi_MSW), (M.Pa.MF6, l_Fi_MF6)):
+        for pattern in l_patterns or []:
+            for Pa_Fi in Pa_root.rglob(pattern):
+                Upl(str(Pa_Fi.relative_to(Pa_WS)), S, overwrite=True)
 
     # PoP files
     sprint(' -- Uploading PoP Out files ...', set_time=True, end='')
@@ -287,20 +293,40 @@ def Upl_Scn_Out(l_ScN: list[str], MdlN: str, l_extra: list[str] | None = None):
     sprint(Sep)
 
 
-def Dl_Sim_Out(MdlN: str | list[str]):
+def Dl_Sim_Out(
+    MdlN: str | list[str],
+    *MdlNs: str,
+    l_Fi_MSW: list[str] | None = ['*tot_svat_dtgw.csv'],
+    l_Fi_MF6: list[str] | None = ['*.lst'],
+):
     """
-    Downloads PoPed Out and Smk related files (log, temp files, DAG) for a given MdlN.
+    Downloads PoPed Out, Smk related files, and matching MSW/MF6 files for one or more MdlNs.
+
+    Accepts a list, multiple positional model names, or comma-separated names.
+    MSW/MF6 patterns are matched recursively against filenames in their remote collections.
     """
 
-    if isinstance(MdlN, str):
-        MdlN = [MdlN]
+    l_MdlN = [MdlN] if isinstance(MdlN, str) else list(MdlN)
+    l_MdlN.extend(MdlNs)
+    l_MdlN = [name.strip() for model in l_MdlN for name in model.split(',') if name.strip()]
 
-    for i in MdlN:
+    for i in l_MdlN:
         sprint(Sep)
         sprint(f'--- Dl_MdlN_PoP_Out({i}) ... ', style=green)
 
         S = iB_session()
         M = Mdl_N(i)
+
+        Pa_Rmt_base = iPa(S, '~') / 'research-ws-imod'
+        for Pa_root, l_patterns in ((M.Pa.MSW, l_Fi_MSW), (M.Pa.MF6, l_Fi_MF6)):
+            Pa_Rmt_root = Pa_Rmt_base / Pa_root.relative_to(Pa_WS).as_posix()
+            if not Pa_Rmt_root.collection_exists():
+                continue
+            for Pa_Rmt in Pa_Rmt_root.walk(include_base_collection=False):
+                if Pa_Rmt.dataobject_exists() and any(
+                    fnmatch(Pa_Rmt.name, pattern) for pattern in (l_patterns or [])
+                ):
+                    Dl(Pa_Rmt.relative_to(Pa_Rmt_base).as_posix(), S, overwrite=True)
 
         # PoP files
         sprint(' -- Downloading PoP Out files ...', set_time=True)
