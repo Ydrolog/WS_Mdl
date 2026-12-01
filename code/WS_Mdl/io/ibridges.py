@@ -51,6 +51,15 @@ def get_Pw(Dir_irods=rf'C:\Users\{os.getlogin()}\.irods', Pw_txt: str = 'Pw.txt'
     return pw[::-1] if inverse else pw
 
 
+def _split_models_path(Pa: str | Path) -> tuple[Path, Path]:
+    Pa = Path(Pa)
+    try:
+        i_models = next(i for i, part in enumerate(Pa.parts) if part.casefold() == 'models')
+    except StopIteration as exc:
+        raise ValueError(f'Expected path to contain a "models" directory: {Pa}') from exc
+    return Path(*Pa.parts[:i_models]), Path(*Pa.parts[i_models:])
+
+
 class iB_session(Session):
     def __init__(
         self,
@@ -94,7 +103,8 @@ def Upl(
     """Uploads an iBridges file/folder."""
 
     CWD = iPa(S, '~') / subdir
-    Pa_Loc = Path(Pa_base) / Path(F)
+    Pa_base = Path(Pa_base)
+    Pa_Loc = Pa_base / Path(F)
     l_Fi_data = l_Fis_Exc(Pa_Loc, l_exceptions=l_exceptions)
 
     print(f'Uploading from: {Pa_Loc}')
@@ -184,7 +194,15 @@ def extract_archive(file_path, overwrite=False, on_error='warn'):
         warnings.warn(message, RuntimeWarning, stacklevel=2)
 
 
-def Dl(F: str, S: iB_session, on_error='warn', overwrite=False, subdir='research-ws-imod', decompress: bool = True):
+def Dl(
+    F: str,
+    S: iB_session,
+    on_error='warn',
+    overwrite=False,
+    subdir='research-ws-imod',
+    decompress: bool = True,
+    Pa_base: str | Path = Path('G:/'),
+):
     """
     Downloads an iBridges file/folder, e.g.: Dl('models/NBr/code/snakemake/log', S, overwrite=True)
 
@@ -194,7 +212,7 @@ def Dl(F: str, S: iB_session, on_error='warn', overwrite=False, subdir='research
     """
 
     Pa_Rmt = iPa(S, '~') / subdir / F
-    Pa_Loc = Path(f'G:/{F}')
+    Pa_Loc = Path(Pa_base) / F
 
     if Pa_Rmt.dataobject_exists():
         if not Pa_Loc.parent.exists():
@@ -251,7 +269,8 @@ def Upl_Sim_Out(MdlN, l_Fi_MSW: list[str] | None = ['*tot_svat_dtgw.csv'], l_Fi_
     for Pa_root, l_patterns in ((M.Pa.MSW, l_Fi_MSW), (M.Pa.MF6, l_Fi_MF6)):
         for pattern in l_patterns or []:
             for Pa_Fi in Pa_root.rglob(pattern):
-                Upl(str(Pa_Fi.relative_to(Pa_WS)), S, overwrite=True)
+                Pa_base, F = _split_models_path(Pa_Fi)
+                Upl(F.as_posix(), S, overwrite=True, Pa_base=Pa_base)
 
     # PoP files
     sprint(' -- Uploading PoP Out files ...', set_time=True, end='')
@@ -319,14 +338,15 @@ def Dl_Sim_Out(
 
         Pa_Rmt_base = iPa(S, '~') / 'research-ws-imod'
         for Pa_root, l_patterns in ((M.Pa.MSW, l_Fi_MSW), (M.Pa.MF6, l_Fi_MF6)):
-            Pa_Rmt_root = Pa_Rmt_base / Pa_root.relative_to(Pa_WS).as_posix()
+            Pa_base, F_root = _split_models_path(Pa_root)
+            Pa_Rmt_root = Pa_Rmt_base / F_root.as_posix()
             if not Pa_Rmt_root.collection_exists():
                 continue
             for Pa_Rmt in Pa_Rmt_root.walk(include_base_collection=False):
                 if Pa_Rmt.dataobject_exists() and any(
                     fnmatch(Pa_Rmt.name, pattern) for pattern in (l_patterns or [])
                 ):
-                    Dl(Pa_Rmt.relative_to(Pa_Rmt_base).as_posix(), S, overwrite=True)
+                    Dl(Pa_Rmt.relative_to(Pa_Rmt_base).as_posix(), S, overwrite=True, Pa_base=Pa_base)
 
         # PoP files
         sprint(' -- Downloading PoP Out files ...', set_time=True)
