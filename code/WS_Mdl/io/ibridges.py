@@ -1,6 +1,7 @@
 import os
 import tarfile
 import warnings
+from fnmatch import fnmatch
 from pathlib import Path
 
 from ibridges import IrodsPath as iPa
@@ -50,6 +51,15 @@ def get_Pw(Dir_irods=rf'C:\Users\{os.getlogin()}\.irods', Pw_txt: str = 'Pw.txt'
     return pw[::-1] if inverse else pw
 
 
+def _split_models_path(Pa: str | Path) -> tuple[Path, Path]:
+    Pa = Path(Pa)
+    try:
+        i_models = next(i for i, part in enumerate(Pa.parts) if part.casefold() == 'models')
+    except StopIteration as exc:
+        raise ValueError(f'Expected path to contain a "models" directory: {Pa}') from exc
+    return Path(*Pa.parts[:i_models]), Path(*Pa.parts[i_models:])
+
+
 class iB_session(Session):
     def __init__(
         self,
@@ -93,7 +103,8 @@ def Upl(
     """Uploads an iBridges file/folder."""
 
     CWD = iPa(S, '~') / subdir
-    Pa_Loc = Path(Pa_base) / Path(F)
+    Pa_base = Path(Pa_base)
+    Pa_Loc = Pa_base / Path(F)
     l_Fi_data = l_Fis_Exc(Pa_Loc, l_exceptions=l_exceptions)
 
     print(f'Uploading from: {Pa_Loc}')
@@ -104,7 +115,7 @@ def Upl(
             if not Target.parent.exists():
                 Target.parent.create_collection()
             print('1/1', Target)
-            upload(l_Fi_data[0], Target, on_error=on_error)
+            upload(l_Fi_data[0], Target, on_error=on_error, overwrite=overwrite)
             sprint(Sep_2, indent=1)
     else:
         CWD_Fo = CWD / F
@@ -183,7 +194,15 @@ def extract_archive(file_path, overwrite=False, on_error='warn'):
         warnings.warn(message, RuntimeWarning, stacklevel=2)
 
 
-def Dl(F: str, S: iB_session, on_error='warn', overwrite=False, subdir='research-ws-imod', decompress: bool = True):
+def Dl(
+    F: str,
+    S: iB_session,
+    on_error='warn',
+    overwrite=False,
+    subdir='research-ws-imod',
+    decompress: bool = True,
+    Pa_base: str | Path = Path('G:/'),
+):
     """
     Downloads an iBridges file/folder, e.g.: Dl('models/NBr/code/snakemake/log', S, overwrite=True)
 
@@ -193,7 +212,7 @@ def Dl(F: str, S: iB_session, on_error='warn', overwrite=False, subdir='research
     """
 
     Pa_Rmt = iPa(S, '~') / subdir / F
-    Pa_Loc = Path(f'G:/{F}')
+    Pa_Loc = Path(Pa_base) / F
 
     if Pa_Rmt.dataobject_exists():
         if not Pa_Loc.parent.exists():
@@ -231,9 +250,20 @@ def Dl(F: str, S: iB_session, on_error='warn', overwrite=False, subdir='research
     sprint(Sep_2, indent=1)
 
 
-def Upl_Sim_Out(MdlN):
+def Upl_Sim_Out(
+    MdlN,
+    l_Fi_MSW: list[str] | None = ['*tot_svat_dtgw.csv'],
+    l_Fi_MF6: list[str] | None = ['*.lst'],
+    overwrite: bool = False,
+):
     """
-    To be used after RunMng has finished running a Smk file. Uploads only PoPed Out and Smk related files (log, temp files, DAG)
+    To be used after RunMng has finished running a Smk file.
+    Uploads:
+    - PoPed Out folder
+    - Smk related files (log, temp files, DAG)
+    - l_Fi_MSW files based on M.Pa.MSW
+    - l_Fi_MF6 files based on M.Pa.MF6
+    Existing remote files are replaced only when overwrite=True.
     """
 
     sprint(Sep)
@@ -242,22 +272,23 @@ def Upl_Sim_Out(MdlN):
 
     M = Mdl_N(MdlN)
 
-    # MF6 important Ins #666 finish up
-    l_Fi = []
-    for F in l_Fi:
-        Upl(f'models/{M.alias}/Sim/{MdlN}/modflow6/{F}', S, overwrite=True)
+    for Pa_root, l_patterns in ((M.Pa.MSW, l_Fi_MSW), (M.Pa.MF6, l_Fi_MF6)):
+        for pattern in l_patterns or []:
+            for Pa_Fi in Pa_root.rglob(pattern):
+                Pa_base, F = _split_models_path(Pa_Fi)
+                Upl(F.as_posix(), S, overwrite=overwrite, Pa_base=Pa_base)
 
     # PoP files
     sprint(' -- Uploading PoP Out files ...', set_time=True, end='')
-    Upl(f'models/{M.alias}/PoP/Out/{MdlN}', S, overwrite=True)  # PoP Out (most important)
-    Upl(f'models/{M.alias}/PoP/In', S, overwrite=True)  # PoP Out (most important)
+    Upl(f'models/{M.alias}/PoP/Out/{MdlN}', S, overwrite=overwrite)  # PoP Out (most important)
+    Upl(f'models/{M.alias}/PoP/In', S, overwrite=overwrite)  # PoP Out (most important)
     sprint('🟢', print_time=True)
 
     # Smk files
     sprint(' -- Uploading Smk files ...', set_time=True, end='')
-    Upl(f'models/{M.alias}/code/snakemake/log', S, overwrite=True)
-    Upl(f'models/{M.alias}/code/snakemake/DAG', S, overwrite=True)
-    Upl(f'models/{M.alias}/code/snakemake/temp', S, overwrite=True)
+    Upl(f'models/{M.alias}/code/snakemake/log', S, overwrite=overwrite)
+    Upl(f'models/{M.alias}/code/snakemake/DAG', S, overwrite=overwrite)
+    Upl(f'models/{M.alias}/code/snakemake/temp', S, overwrite=overwrite)
     sprint('🟢', print_time=True)
 
     sprint(Sep)
@@ -287,31 +318,54 @@ def Upl_Scn_Out(l_ScN: list[str], MdlN: str, l_extra: list[str] | None = None):
     sprint(Sep)
 
 
-def Dl_Sim_Out(MdlN: str | list[str]):
+def Dl_Sim_Out(
+    MdlN: str | list[str],
+    *MdlNs: str,
+    l_Fi_MSW: list[str] | None = ['*tot_svat_dtgw.csv'],
+    l_Fi_MF6: list[str] | None = ['*.lst'],
+    overwrite: bool = False,
+):
     """
-    Downloads PoPed Out and Smk related files (log, temp files, DAG) for a given MdlN.
+    Downloads PoPed Out, Smk related files, and matching MSW/MF6 files for one or more MdlNs.
+
+    Accepts a list, multiple positional model names, or comma-separated names.
+    MSW/MF6 patterns are matched recursively against filenames in their remote collections.
+    Existing local files are replaced only when overwrite=True.
     """
 
-    if isinstance(MdlN, str):
-        MdlN = [MdlN]
+    l_MdlN = [MdlN] if isinstance(MdlN, str) else list(MdlN)
+    l_MdlN.extend(MdlNs)
+    l_MdlN = [name.strip() for model in l_MdlN for name in model.split(',') if name.strip()]
 
-    for i in MdlN:
+    for i in l_MdlN:
         sprint(Sep)
         sprint(f'--- Dl_MdlN_PoP_Out({i}) ... ', style=green)
 
         S = iB_session()
         M = Mdl_N(i)
 
+        Pa_Rmt_base = iPa(S, '~') / 'research-ws-imod'
+        for Pa_root, l_patterns in ((M.Pa.MSW, l_Fi_MSW), (M.Pa.MF6, l_Fi_MF6)):
+            Pa_base, F_root = _split_models_path(Pa_root)
+            Pa_Rmt_root = Pa_Rmt_base / F_root.as_posix()
+            if not Pa_Rmt_root.collection_exists():
+                continue
+            for Pa_Rmt in Pa_Rmt_root.walk(include_base_collection=False):
+                if Pa_Rmt.dataobject_exists() and any(
+                    fnmatch(Pa_Rmt.name, pattern) for pattern in (l_patterns or [])
+                ):
+                    Dl(Pa_Rmt.relative_to(Pa_Rmt_base).as_posix(), S, overwrite=overwrite, Pa_base=Pa_base)
+
         # PoP files
         sprint(' -- Downloading PoP Out files ...', set_time=True)
-        Dl(f'models/{M.alias}/PoP/Out/{i}', S, overwrite=True)
-        Dl(f'models/{M.alias}/PoP/In', S, overwrite=True)
+        Dl(f'models/{M.alias}/PoP/Out/{i}', S, overwrite=overwrite)
+        Dl(f'models/{M.alias}/PoP/In', S, overwrite=overwrite)
         sprint(' -- 🟢', print_time=True)
 
         # Smk files
         sprint(' -- Downloading Smk files ...', set_time=True)
-        Dl(f'models/{M.alias}/code/snakemake/log', S, overwrite=True)
-        Dl(f'models/{M.alias}/code/snakemake/DAG', S, overwrite=True)
-        Dl(f'models/{M.alias}/code/snakemake/temp', S, overwrite=True)
+        Dl(f'models/{M.alias}/code/snakemake/log', S, overwrite=overwrite)
+        Dl(f'models/{M.alias}/code/snakemake/DAG', S, overwrite=overwrite)
+        Dl(f'models/{M.alias}/code/snakemake/temp', S, overwrite=overwrite)
         sprint(' -- 🟢', print_time=True)
         sprint(Sep)
