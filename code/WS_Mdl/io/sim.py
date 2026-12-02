@@ -553,3 +553,9 @@ def freeze_pixi_env(MdlN: str, lock_timeout_s: int = 120):
         raise RuntimeError(f'Could not acquire freeze lock within {lock_timeout_s}s: {Pa_freeze_lock}') from e
     except sp.CalledProcessError as e:
         raise RuntimeError(f'Error running git command: {e}') from e
+
+
+def unlock(Mld: str):
+    """Deletes snakemake lock files for a given model."""
+
+    os.rmdir(Pa_WS / f'models/{Mld}/code/.snakemake/lock')  # Delete the lock folder
