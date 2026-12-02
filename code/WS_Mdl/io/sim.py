@@ -146,8 +146,11 @@ def RunMng(
 
     sprint('Reading RunLog ...', end='')
     DF = pd.read_csv(Pa_log_Cfg, encoding='cp1252')
+    DF_out = pd.read_csv(Pa_log_Out)
+    Out_end_status = DF_out.set_index('MdlN')['End Status'].replace('', pd.NA)
+    End_status = DF['MdlN'].map(Out_end_status).combine_first(DF['End Status'])
     DF_q = DF.loc[
-        ((DF['Start Status'] == 'Queued') & ((DF['End Status'].isna()) | (DF['End Status'] == 'Failed')))
+        ((DF['Start Status'] == 'Queued') & (End_status.isna() | (End_status == 'Failed')))
     ]  # _q for queued. Only Run Queued runs that aren't running or have finished.
     sprint(' completed!\n')
 
