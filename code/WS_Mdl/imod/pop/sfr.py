@@ -70,13 +70,36 @@ def c_Stg_Pctl(MdlN: str, Pctls: list = [5, 10, 50, 90, 95]):  # 666 Finish it o
     # return DA
 
 
+def _SFR_Bin_Stg_AVGs(DS: xra.Dataset, start_year: int, end_year: int) -> xra.Dataset:
+    """Calculate seasonal and full-period stage averages from SFR binary observations."""
+    if 'stage_sfr' not in DS:
+        raise ValueError(f"SFR binary dataset has no 'stage_sfr' variable: {list(DS.data_vars)}.")
+
+    stage = DS['stage_sfr']
+    in_range = (stage.time.dt.year >= start_year) & (stage.time.dt.year <= end_year)
+    stage = stage.where(in_range, drop=True)
+    summer = (stage.time.dt.month > 3) & (stage.time.dt.month < 10)
+    summer_avg = stage.where(summer, drop=True).mean(dim=['time', 'layer'])
+    winter_avg = stage.where(~summer, drop=True).mean(dim=['time', 'layer'])
+
+    return xra.Dataset(
+        {
+            'Stg_summer_AVG': summer_avg,
+            'Stg_winter_AVG': winter_avg,
+            'Stg_AVG': stage.mean(dim=['time', 'layer']),
+            'Stg_winter_m_summer_AVG': winter_avg - summer_avg,
+        }
+    )
+
+
 def c_Stg_AVGs(MdlN, start_year: str = 'from_INI', end_year: str = 'from_INI'):
     """
     Calculate SFR stage and depth averages and save them as GeoTIFFs.
 
     Seasonal and full-period averages are calculated for the inclusive year
     range. A ``from_INI`` bound uses the corresponding simulation date in the
-    model INI file.
+    model INI file. Per-reach binary stage observations are preferred when
+    available; legacy CSV output is used otherwise.
     """
     sprint(Sep)
     sprint(f'----- SFR stage & depth AVGs - {MdlN} -----\n', style=green)
@@ -87,56 +110,59 @@ def c_Stg_AVGs(MdlN, start_year: str = 'from_INI', end_year: str = 'from_INI'):
     sprint('🟢', print_time=True)
 
     # %% Prep
-    sprint('--- Loading SFR Out to DF ... ', end='')
+    sprint('--- Loading SFR stage output ... ', end='', set_time=True)
     M = Mdl_N(MdlN)
     start_year = M.SP_1st_DT.year if start_year == 'from_INI' else int(start_year)
     end_year = M.SP_last_DT.year if end_year == 'from_INI' else int(end_year)
 
-    # %% Load + Prep DF
-    Pa_SFR_Out = M.Pa.Sim_Out / f'{M.MdlN}.SFR6.obs.output.csv'  # 666 Need to move to Bin at some point
-    DF_ = pd.read_csv(Pa_SFR_Out)
+    # %% Load + calculate stage averages
+    Pa_Stage_Bin = M.Pa.Sim_Out / f'stage_{M.MdlN}.SFR6.bin'
+    if Pa_Stage_Bin.is_file():
+        sprint(f'binary observations: {Pa_Stage_Bin} ... ', end='')
+        DA = _SFR_Bin_Stg_AVGs(SFR_Bin_to_DS(MdlN), start_year, end_year)
+    else:
+        Pa_SFR_Out = M.Pa.Sim_Out / f'{M.MdlN}.SFR6.obs.output.csv'
+        sprint(f'CSV: {Pa_SFR_Out} ... ', end='')
+        DF_ = pd.read_csv(Pa_SFR_Out)
 
-    date = M.SP_1st_DT + pd.to_timedelta(DF_['time'] - 1, unit='D')
+        date = M.SP_1st_DT + pd.to_timedelta(DF_['time'] - 1, unit='D')
+        DF = pd.concat(
+            [
+                pd.DataFrame({'date': date, 'month': date.dt.month}, index=DF_.index),
+                DF_.filter(like='STAGE_L'),
+            ],
+            axis=1,
+        )
+        DF = DF.loc[(DF.date.dt.year <= end_year) & (DF.date.dt.year >= start_year)]
 
-    DF = pd.concat(
-        [
-            pd.DataFrame({'date': date, 'month': date.dt.month}, index=DF_.index),
-            DF_.filter(like='STAGE_L'),
-        ],
-        axis=1,
-    )
-    DF = DF.loc[(DF.date.dt.year <= end_year) & (DF.date.dt.year >= start_year)]
-    sprint('🟢', print_time=True)
+        Cols = [c for c in DF.columns if c.startswith('STAGE_L')]
+        if not Cols:
+            raise ValueError(
+                f'No SFR stage data found in {Pa_SFR_Out}, and binary observations are missing at {Pa_Stage_Bin}.'
+            )
 
-    # %% Calc AVGs
-    sprint('--- Calculating AVGs & converting to DA ... ', end='', set_time=True)
-    Cols = [c for c in DF.columns if c.startswith('STAGE_L')]
-    DF_AVG = pd.DataFrame(
-        {
-            'Stg_summer_AVG': DF.loc[(DF['month'] > 3) & (DF['month'] < 10)].copy()[Cols].mean(axis='index'),
-            'Stg_winter_AVG': DF.loc[(DF['month'] >= 10) | (DF['month'] <= 3)].copy()[Cols].mean(axis='index'),
-            'Stg_AVG': DF.copy()[Cols].mean(axis='index'),
-        }
-    )
-    DF_AVG['Stg_winter_m_summer_AVG'] = DF_AVG['Stg_winter_AVG'] - DF_AVG['Stg_summer_AVG']
+        DF_AVG = pd.DataFrame(
+            {
+                'Stg_summer_AVG': DF.loc[(DF['month'] > 3) & (DF['month'] < 10), Cols].mean(axis='index'),
+                'Stg_winter_AVG': DF.loc[(DF['month'] >= 10) | (DF['month'] <= 3), Cols].mean(axis='index'),
+                'Stg_AVG': DF[Cols].mean(axis='index'),
+            }
+        )
+        DF_AVG['Stg_winter_m_summer_AVG'] = DF_AVG['Stg_winter_AVG'] - DF_AVG['Stg_summer_AVG']
 
-    # %% Calc XY
-    DF_AVG[['L', 'R', 'C']] = DF_AVG.index.to_series().str.extract(r'L(\d+)_R(\d+)_C(\d+)').astype(int)
-    DF_AVG = DF_AVG.ws.Calc_XY(M.Xmin, M.Ymax, M.cellsize)
+        DF_AVG[['L', 'R', 'C']] = DF_AVG.index.to_series().str.extract(r'L(\d+)_R(\d+)_C(\d+)').astype(int)
+        DF_AVG = DF_AVG.ws.Calc_XY(M.Xmin, M.Ymax, M.cellsize)
 
-    # %% Convert to DA
-    Rmin, Rmax = DF_AVG['R'].min(), DF_AVG['R'].max()
-    Cmin, Cmax = DF_AVG['C'].min(), DF_AVG['C'].max()
-    DA = DF_AVG.set_index(['y', 'x'])[
-        ['Stg_summer_AVG', 'Stg_winter_AVG', 'Stg_winter_m_summer_AVG', 'Stg_AVG']
-    ].to_xarray()
+        Rmin, Rmax = DF_AVG['R'].min(), DF_AVG['R'].max()
+        Cmin, Cmax = DF_AVG['C'].min(), DF_AVG['C'].max()
+        DA = DF_AVG.set_index(['y', 'x'])[
+            ['Stg_summer_AVG', 'Stg_winter_AVG', 'Stg_winter_m_summer_AVG', 'Stg_AVG']
+        ].to_xarray()
 
-    # Entire rows or columns can be absent when no SFR reaches occur in them.
-    # Restore those cells as NaN so rioxarray sees a regular model grid and
-    # writes the requested model cell size instead of averaging coordinate gaps.
-    x = M.Xmin + (np.arange(Cmin, Cmax + 1) - 0.5) * M.cellsize
-    y = M.Ymax - (np.arange(Rmin, Rmax + 1) - 0.5) * M.cellsize
-    DA = DA.reindex(x=x, y=y)
+        # Restore missing rows and columns so the output has regular model-cell spacing.
+        x = M.Xmin + (np.arange(Cmin, Cmax + 1) - 0.5) * M.cellsize
+        y = M.Ymax - (np.arange(Rmin, Rmax + 1) - 0.5) * M.cellsize
+        DA = DA.reindex(x=x, y=y)
     sprint('🟢', print_time=True)
 
     # %% Load rtp (for depth Calcs)
