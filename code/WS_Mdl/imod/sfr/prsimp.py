@@ -31,13 +31,247 @@ class SFR_settings:
     minimum_reach_length: float = 5.0
     one_reach_per_cell: bool = False
     consolidate_conductance: bool = False  # cIf True, the conductance of multiple reaches in the same cell will be consolidated into a single reach.
+    Pa_Elev_TIF: str | Path | None = None  # Optional raster used for final reach elevations and layer selection.
+    correct_elevations: bool = True  # Correct reaches whose upstream elevation is below their downstream elevation.
     Stg_Init: Path | None = (
         None  # Optional CSV file containing initial stage values for SFR. If not specified, the initial stage are set to the top of the streambed by MF6 by default.
     )
 
 
-def create_SFR_lines(Pa_GPkg: str | Path, verbose: bool, debug_sfr: bool = True):
-    """Creates SFR_lines object (from SFRmaker Lib) from a GPkg with a specific structure. The GPkg is expected to have the following columns:"""  # 666 fill with more info
+def _sample_elevation_raster(
+    Pa_TIF: str | Path, coords: list[tuple[float, float]], source_crs
+) -> np.ndarray:
+    """Sample band 1 of an elevation raster at coordinates in ``source_crs``.
+
+    Coordinates are transformed to the raster CRS when needed. NoData and
+    non-finite samples are returned as ``NaN`` for later network filling.
+    """
+    import rasterio
+    from rasterio.warp import transform
+
+    if not coords:
+        return np.array([], dtype=float)
+
+    with rasterio.open(Pa_TIF) as raster:
+        if raster.crs is None:
+            raise ValueError(f'Elevation raster has no CRS: {Pa_TIF}')
+        if source_crs is None:
+            raise ValueError('Cannot sample elevation raster because the source data has no CRS.')
+
+        xs, ys = zip(*coords)
+        if str(source_crs) != str(raster.crs):
+            xs, ys = transform(source_crs, raster.crs, xs, ys)
+        samples = raster.sample(zip(xs, ys), indexes=1, masked=True)
+        values = []
+        for sample in samples:
+            value = sample[0]
+            values.append(np.nan if np.ma.is_masked(value) or not np.isfinite(value) else float(value))
+    return np.asarray(values, dtype=float)
+
+
+def _fill_missing_network_elevations(
+    values: np.ndarray,
+    ids: list,
+    downstream_ids: list,
+) -> np.ndarray:
+    """Fill missing elevations from the nearest available downstream reach.
+
+    Search each missing reach's downstream chain for the first reach with an
+    original elevation before falling back to an upstream reach. This ensures
+    a farther downstream sample takes precedence over an available upstream
+    sample. Repeat upstream propagation through consecutive gaps and raise
+    ``ValueError`` if any gaps remain unfillable.
+    """
+    values = np.asarray(values, dtype=float).copy()
+    id_to_index = {feature_id: index for index, feature_id in enumerate(ids)}
+    upstream_indices = {feature_id: [] for feature_id in ids}
+    for index, downstream_id in enumerate(downstream_ids):
+        if pd.notna(downstream_id) and downstream_id in upstream_indices:
+            upstream_indices[downstream_id].append(index)
+
+    original_values = values.copy()
+    unresolved = object()
+    no_downstream_sample = object()
+    downstream_samples = [unresolved] * len(values)
+    for start_index in np.flatnonzero(np.isnan(values)):
+        if downstream_samples[start_index] is not unresolved:
+            continue
+
+        path = []
+        path_indices = set()
+        current_index = start_index
+        while True:
+            if np.isfinite(original_values[current_index]):
+                sample_index = current_index
+                break
+            cached_sample = downstream_samples[current_index]
+            if cached_sample is not unresolved:
+                sample_index = cached_sample
+                break
+            if current_index in path_indices:
+                sample_index = no_downstream_sample
+                break
+
+            path.append(current_index)
+            path_indices.add(current_index)
+            downstream_id = downstream_ids[current_index]
+            if pd.isna(downstream_id) or downstream_id not in id_to_index:
+                sample_index = no_downstream_sample
+                break
+            current_index = id_to_index[downstream_id]
+
+        for index in reversed(path):
+            downstream_samples[index] = sample_index
+            if sample_index is not no_downstream_sample:
+                values[index] = original_values[sample_index]
+
+    for _ in range(len(values)):
+        missing_indices = np.flatnonzero(np.isnan(values))
+        if len(missing_indices) == 0:
+            return values
+        previous_values = values.copy()
+        for index in missing_indices:
+            downstream_id = downstream_ids[index]
+            downstream_index = id_to_index.get(downstream_id) if pd.notna(downstream_id) else None
+            if downstream_index is not None and np.isfinite(previous_values[downstream_index]):
+                values[index] = previous_values[downstream_index]
+                continue
+            for upstream_index in upstream_indices[ids[index]]:
+                if np.isfinite(previous_values[upstream_index]):
+                    values[index] = previous_values[upstream_index]
+                    break
+
+    missing_ids = [ids[index] for index in np.flatnonzero(np.isnan(values))]
+    if missing_ids:
+        raise ValueError(
+            f'Could not fill missing elevation raster values from connected reaches: {missing_ids[:10]}'
+        )
+    return values
+
+
+def _assign_layers_from_elevations(
+    elevations: np.ndarray,
+    rows: np.ndarray,
+    cols: np.ndarray,
+    tops: np.ndarray,
+    bottoms: np.ndarray,
+    bed_thicknesses: np.ndarray,
+) -> np.ndarray:
+    """Assign reaches to the highest layer that can contain the streambed bottom.
+
+    Reaches above the first positive-thickness layer are assigned to that layer
+    when ``RTP - RBTH`` is above its BOT; otherwise, the next-highest eligible
+    layer is used. For elevations within the model, retain the matching layer
+    unless its BOT is too high for the streambed bottom, in which case search
+    deeper. Raise ``ValueError`` when no positive-thickness layer satisfies the
+    MODFLOW 6 streambed-bottom check.
+    """
+    elevations = np.asarray(elevations, dtype=float)
+    bed_thicknesses = np.asarray(bed_thicknesses, dtype=float)
+    if bed_thicknesses.ndim == 0:
+        bed_thicknesses = np.full(len(elevations), bed_thicknesses.item())
+    if bed_thicknesses.ndim != 1 or len(bed_thicknesses) != len(elevations):
+        raise ValueError('Each reach must have one streambed thickness.')
+
+    layers = np.full(len(elevations), -1, dtype=int)
+    above_top_count = 0
+    deeper_layer_count = 0
+    for index, (elevation, row, col) in enumerate(zip(elevations, rows, cols)):
+        cell_tops = tops[:, row, col]
+        cell_bottoms = bottoms[:, row, col]
+        positive_thickness = (
+            np.isfinite(cell_tops)
+            & np.isfinite(cell_bottoms)
+            & (cell_tops > cell_bottoms)
+        )
+        positive_layers = np.flatnonzero(positive_thickness)
+        if not len(positive_layers):
+            continue
+
+        first_positive_layer = positive_layers[0]
+        is_above_top = elevation > cell_tops[first_positive_layer]
+        if is_above_top:
+            above_top_count += 1
+
+        layer_matches = np.flatnonzero(
+            positive_thickness
+            & (cell_tops >= elevation)
+            & (cell_bottoms <= elevation)
+        )
+        bed_bottom = elevation - bed_thicknesses[index]
+        valid_bed_layers = positive_layers[cell_bottoms[positive_layers] < bed_bottom]
+        if not len(valid_bed_layers):
+            continue
+
+        if is_above_top:
+            layers[index] = valid_bed_layers[0]
+            if layers[index] > first_positive_layer:
+                deeper_layer_count += 1
+            continue
+
+        if len(layer_matches):
+            matching_layer = layer_matches[0]
+            if cell_bottoms[matching_layer] < bed_bottom:
+                layers[index] = matching_layer
+            else:
+                deeper_candidates = valid_bed_layers[
+                    valid_bed_layers > matching_layer
+                ]
+                if len(deeper_candidates):
+                    layers[index] = deeper_candidates[0]
+                    deeper_layer_count += 1
+
+    total_reaches = len(elevations)
+    percentage = 100.0 * above_top_count / total_reaches if total_reaches else 0.0
+    deeper_percentage = (
+        100.0 * deeper_layer_count / total_reaches if total_reaches else 0.0
+    )
+    print(
+        f'Above-top reaches assigned using the bed-bottom rule: '
+        f'{above_top_count:,} of {total_reaches:,} ({percentage:.2f}%); '
+        f'{deeper_layer_count:,} of {total_reaches:,} ({deeper_percentage:.2f}%) '
+        'assigned deeper to keep RTP - RBTH above BOT.'
+    )
+
+    invalid = np.flatnonzero(layers < 0)
+    if len(invalid):
+        examples = []
+        for index in invalid[:10]:
+            row, col = int(rows[index]), int(cols[index])
+            bed_bottom = elevations[index] - bed_thicknesses[index]
+            examples.append(
+                {
+                    'reach_index': int(index),
+                    'elevation': float(elevations[index]),
+                    'bed_bottom': float(bed_bottom),
+                    'bed_thickness': float(bed_thicknesses[index]),
+                    'row': row,
+                    'col': col,
+                    'tops_by_layer': tops[:, row, col].tolist(),
+                    'bottoms_by_layer': bottoms[:, row, col].tolist(),
+                }
+            )
+        raise ValueError(
+            'Could not assign an SFR reach to a positive-thickness layer where '
+            'RTP - RBTH is above BOT. '
+            f'Reach cell data (layer lists are ordered from top to bottom): {examples}'
+        )
+    return layers
+
+
+def create_SFR_lines(
+    Pa_GPkg: str | Path,
+    verbose: bool,
+    debug_sfr: bool = True,
+    correct_elevations: bool = True,
+    Pa_Elev_TIF: str | Path | None = None,
+):
+    """Create SFRmaker lines from a GeoPackage.
+
+    If ``Pa_Elev_TIF`` is provided, its midpoint samples seed the line elevations;
+    final reach elevations are sampled from their model-grid cells when connected.
+    Set ``correct_elevations`` to disable the upstream/downstream slope correction.
+    """
     import sfrmaker as sfr
 
     Pa_GPkg = Path(Pa_GPkg)
@@ -45,6 +279,24 @@ def create_SFR_lines(Pa_GPkg: str | Path, verbose: bool, debug_sfr: bool = True)
     # %% Load GPkg
     sprint(' -- Create SFR lines.', verbose_in=True, verbose_out=verbose)
     GDF = gpd.read_file(Pa_GPkg)
+
+    # %% Use raster elevations to prepare line elevations for SFRmaker.
+    if Pa_Elev_TIF is not None:
+        if GDF.crs is None:
+            raise ValueError(f'SFR GeoPackage has no CRS: {Pa_GPkg}')
+        raster_points = [geometry.interpolate(0.5, normalized=True) for geometry in GDF.geometry]
+        raster_values = _sample_elevation_raster(
+            Pa_Elev_TIF,
+            [(point.x, point.y) for point in raster_points],
+            GDF.crs,
+        )
+        raster_values = _fill_missing_network_elevations(
+            raster_values,
+            GDF['ID'].tolist(),
+            GDF['DStr_ID'].tolist(),
+        )
+        GDF['Elv_UStr'] = raster_values
+        GDF['Elv_DStr'] = raster_values
 
     # %% Ensure slope
     sprint('  - Ensure slope.', verbose_in=True, verbose_out=verbose, set_time=True)
@@ -158,7 +410,9 @@ def create_SFR_lines(Pa_GPkg: str | Path, verbose: bool, debug_sfr: bool = True)
     """
 
     sprint(
-        'Applying elevation correction algorithm to segments where Elv_UStr < Elv_DStr.',
+        'Applying elevation correction algorithm to segments where Elv_UStr < Elv_DStr.'
+        if correct_elevations
+        else 'Elevation correction is disabled.',
         verbose_in=True,
         verbose_out=verbose,
         indent=3,
@@ -187,10 +441,13 @@ def create_SFR_lines(Pa_GPkg: str | Path, verbose: bool, debug_sfr: bool = True)
             # Default case - should not happen, but ensures function always returns a tuple
             return row['B'], row['C']
 
-    GDF_Elv[['B_', 'C_']] = GDF_Elv.apply(adjust_elevations, axis=1, result_type='expand')
+    if correct_elevations:
+        GDF_Elv[['B_', 'C_']] = GDF_Elv.apply(adjust_elevations, axis=1, result_type='expand')
+    else:
+        GDF_Elv[['B_', 'C_']] = GDF_Elv[['B', 'C']]
     sprint('🟢', verbose_in=True, verbose_out=verbose, print_time=True)
 
-    # %% Print problematic segments after adjustment
+    # %% Print problematic segments after optional correction
     # I'm worried consequtive segments might be problematic. Let's check if there are any.
     if debug_sfr:
         GDF_Elv_unfixed = GDF_Elv[(GDF_Elv['Diff'] < 0)]
@@ -220,7 +477,12 @@ def create_SFR_lines(Pa_GPkg: str | Path, verbose: bool, debug_sfr: bool = True)
         GDF_Elv['segment_drop'] = GDF_Elv['D'] - GDF_Elv['C_']
         GDF_Elv['DStr_drop'] = GDF_Elv['C_'] - GDF_Elv['B']
         sprint(
-            'Segments where the adjusted DStr Elv (C_) is still smaller than the UStr Elv of the DStr segment (B). Those might cause problems later:',
+            (
+                'Segments where the adjusted DStr Elv (C_) is still smaller than the UStr Elv of the DStr segment (B). '
+                'Those might cause problems later:'
+                if correct_elevations
+                else 'Segments where the uncorrected DStr Elv (C_) is smaller than the UStr Elv of the DStr segment (B):'
+            ),
             verbose_in=True,
             verbose_out=verbose,
             indent=3,
@@ -280,6 +542,7 @@ def connect_SFR_lines_to_MF6(M: Mdl_N, debug_sfr: bool = True):
     - Pa_Cond_A: Path to primary conductance IDF file.
     - Pa_Cond_B: Path to secondary conductance IDF file. Used wherever primary Cond file has no values.
     - Pa_SFR_OBS_In: Path to SFR OBS csv file, used for adding SFR OBS to the model.
+    - Pa_SFR_Elev_TIF: Optional elevation raster sampled per reach cell; TOP/BOT select the matching layer.
     - Stg_Init: Path to CSV file containing initial stage values for SFR.
     """  # 666 fill with more info
 
@@ -288,11 +551,14 @@ def connect_SFR_lines_to_MF6(M: Mdl_N, debug_sfr: bool = True):
     from shapely import box
     from WS_Mdl.imod.mf6.nam import add_Pkg
 
+    Pa_Elev_TIF = getattr(M, 'Pa_SFR_Elev_TIF', None)
+
     # %% Connect SFR to MF6 model
     sprint(' -- SFRmaker - Connecting SFR lines to MF6 model.', verbose_in=True, verbose_out=M.Sim.verbose)
     sprint('  - Creating SFR_grid item.', verbose_in=True, verbose_out=M.Sim.verbose, set_time=True, end='')
     # Create sfr.StructuredGrid directly from MF6_DIS (DataFrame approach) #666 This cell and the cells below it can be combined into a function to read in a MF6_DIS (imod) object, and return a DF (GDF_grid) with the grid and geometry.
     DS = M.Sim_MF6['imported_model']['dis'].dataset
+    model_crs = DS.rio.crs if DS.rio.crs is not None else CRS
     N_L, N_R, N_C = DS.dims['layer'], DS.dims['y'], DS.dims['x']
     dx, dy = abs(float(DS.coords['dx'].values)), abs(float(DS.coords['dy'].values))
     Xs, Ys = DS.coords['x'].values, DS.coords['y'].values
@@ -328,26 +594,31 @@ def connect_SFR_lines_to_MF6(M: Mdl_N, debug_sfr: bool = True):
     L0_geom = [box(x0, y0, x1, y1) for x0, y0, x1, y1 in zip(xmin, ymin, xmax, ymax)]
     for k in GDF_grid['k'].unique():
         GDF_grid.loc[GDF_grid['k'] == k, 'geometry'] = L0_geom
-    GDF_grid = GDF_grid.set_geometry('geometry', crs=DS.rio.crs)
+    GDF_grid = GDF_grid.set_geometry('geometry', crs=model_crs)
 
     sprint('🟢', verbose_in=True, verbose_out=M.Sim.verbose, print_time=True)
 
     # %% Identify deepest SFR layer
     sprint('  - Identifying deepest SFR layer.', verbose_in=True, verbose_out=M.Sim.verbose, set_time=True)
     """The reason we're doing this is that the model has too many Ls and it takes a very long time to run the SFR functions with all of them. So we'll find the deepest L that has any part of the stream network in it, and **we'll only use up to that layer for the SFR grid.**"""
-    for L in range(BOTs.shape[0]):
-        L_BOT_min = BOTs[L].min()
-        L_BOT_max = BOTs[L].max()
-        if debug_sfr:
-            sprint(L + 1, f'|{L_BOT_min:8.2f} |', f'{L_BOT_max:8.2f} |', indent=3)
-        if L_BOT_min > M.lines.df['elevdn'].min():
-            SFR_deepest_L = L + 1
+    if Pa_Elev_TIF is not None:
+        SFR_deepest_L = N_L
+    else:
+        for L in range(BOTs.shape[0]):
+            L_BOT_min = BOTs[L].min()
+            L_BOT_max = BOTs[L].max()
+            if debug_sfr:
+                sprint(L + 1, f'|{L_BOT_min:8.2f} |', f'{L_BOT_max:8.2f} |', indent=3)
+            if L_BOT_min > M.lines.df['elevdn'].min():
+                SFR_deepest_L = L + 1
 
     ### 3.0.3 Create SFR grid(s)
     SFR_grid = sfr.StructuredGrid(
-        GDF_grid.loc[GDF_grid['k'] <= SFR_deepest_L - 1], crs=CRS
+        GDF_grid.loc[GDF_grid['k'] <= SFR_deepest_L - 1], crs=model_crs
     )  # -1 cause grid k starts at 0, L at 1
-    SFR_grid_L1 = sfr.StructuredGrid(GDF_grid.loc[GDF_grid['k'] == 0], crs=CRS)  # Extract layer 1 (k=0)
+    SFR_grid_L1 = sfr.StructuredGrid(
+        GDF_grid.loc[GDF_grid['k'] == 0], crs=model_crs
+    )  # Extract layer 1 (k=0)
     # Check what type of object and its basic info without triggering full repr
     # print(f"Type: {type(SFR_grid)}")
     # print(f"SFR_grid object created: {SFR_grid is not None}")
@@ -396,7 +667,28 @@ def connect_SFR_lines_to_MF6(M: Mdl_N, debug_sfr: bool = True):
     DF_reach[['k', 'i', 'j']] = (
         DF_reach[['k', 'i', 'j']] - 1
     )  # convert to 0-based indexing for utils_assign_layers function
-    reach_Ls, strtps = sfr.utils.assign_layers(reach_data=DF_reach, botm_array=BOTs, pad=0)
+    if Pa_Elev_TIF is not None:
+        reach_coords = [
+            (float(Xs[int(col)]), float(Ys[int(row)]))
+            for row, col in zip(DF_reach['i'], DF_reach['j'])
+        ]
+        elevations = _sample_elevation_raster(Pa_Elev_TIF, reach_coords, model_crs)
+        elevations = _fill_missing_network_elevations(
+            elevations,
+            DF_reach['rno'].tolist(),
+            DF_reach['outreach'].tolist(),
+        )
+        reach_Ls = _assign_layers_from_elevations(
+            elevations,
+            DF_reach['i'].to_numpy(dtype=int),
+            DF_reach['j'].to_numpy(dtype=int),
+            TOPs,
+            BOTs,
+            DF_reach['strthick'].to_numpy(dtype=float),
+        )
+        DF_reach['strtop'] = elevations
+    else:
+        reach_Ls, strtps = sfr.utils.assign_layers(reach_data=DF_reach, botm_array=BOTs, pad=0)
     DF_reach['k'] = reach_Ls
 
     # %% Examples to check if segments were connected to the right cells #666 needs improvement.

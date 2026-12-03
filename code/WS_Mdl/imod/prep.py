@@ -42,6 +42,8 @@ def Sim(
             create_SFR_lines,
             Pa_GPkg=SFR.Pa_Gpkg,
             verbose=M.Sim.verbose,
+            correct_elevations=SFR.correct_elevations,
+            Pa_Elev_TIF=SFR.Pa_Elev_TIF,
             pre='--- SFRmaker\n -- Creating SFR lines.\n',
             verbose_in=True,
             verbose_out=M.Sim.verbose,
@@ -60,6 +62,7 @@ def Sim(
         M.SFR_minimum_reach_length = SFR.minimum_reach_length
         M.SFR_one_reach_per_cell = SFR.one_reach_per_cell
         M.SFR_consolidate_conductance = SFR.consolidate_conductance
+        M.Pa_SFR_Elev_TIF = Path(SFR.Pa_Elev_TIF) if SFR.Pa_Elev_TIF is not None else None
         M.SFR_Stg_Init = SFR.Stg_Init
         M.DF_reach = timed_Exe(
             connect_SFR_lines_to_MF6,
