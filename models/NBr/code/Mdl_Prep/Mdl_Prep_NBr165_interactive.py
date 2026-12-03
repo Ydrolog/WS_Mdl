@@ -19,8 +19,8 @@ from WS_Mdl.imod.sfr.prsimp import (
     Pkgs_to_SFR_via_MVR,
     SFR_settings,
     _assign_layers_from_elevations,
+    _fill_missing_elevations_from_raster,
     _fill_missing_network_elevations,
-    _sample_elevation_raster,
 )
 
 # %% [markdown] 1. Options and paths
@@ -101,28 +101,30 @@ GDF = gpd.read_file(SFR.Pa_Gpkg)
 GDF.head()
 GDF[["ID", "Elv_UStr", "Elv_DStr", "DStr_ID"]].describe(include="all")
 
-# %% [markdown] 5. Sample the TIFF at line midpoints for SFRmaker line construction
-# The final reach elevations are sampled again from each model-grid cell below.
+# %% [markdown] 5. Fill missing GeoPackage line elevations from the TIFF
 if SFR.Pa_Elev_TIF is not None:
-    if GDF.crs is None:
-        raise ValueError(f"SFR GeoPackage has no CRS: {SFR.Pa_Gpkg}")
-
     GDF_raster_points = [
         geometry.interpolate(0.5, normalized=True) for geometry in GDF.geometry
     ]
     GDF_raster_coords = [(point.x, point.y) for point in GDF_raster_points]
-    GDF_raster_elevations = _sample_elevation_raster(
-        SFR.Pa_Elev_TIF,
-        GDF_raster_coords,
-        GDF.crs,
-    )
-    GDF_raster_elevations = _fill_missing_network_elevations(
-        GDF_raster_elevations,
-        GDF["ID"].tolist(),
-        GDF["DStr_ID"].tolist(),
-    )
-    GDF["Elv_UStr"] = GDF_raster_elevations
-    GDF["Elv_DStr"] = GDF_raster_elevations
+    GDF_raster_elevations = {}
+    for elevation_column in ("Elv_UStr", "Elv_DStr"):
+        elevations = pd.to_numeric(
+            GDF[elevation_column], errors="coerce"
+        ).to_numpy(dtype=float)
+        elevations, GDF_raster_elevations[elevation_column] = (
+            _fill_missing_elevations_from_raster(
+                elevations,
+                GDF_raster_coords,
+                SFR.Pa_Elev_TIF,
+                GDF.crs,
+            )
+        )
+        GDF[elevation_column] = _fill_missing_network_elevations(
+            elevations,
+            GDF["ID"].tolist(),
+            GDF["DStr_ID"].tolist(),
+        )
 
 NaN_count_UStr = GDF["Elv_UStr"].isna().sum()
 NaN_count_DStr = GDF["Elv_DStr"].isna().sum()
@@ -273,7 +275,7 @@ DF_reach[["k", "i", "j"]] = DF_reach[["k", "i", "j"]] + 1
 DF_reach.head()
 DF_reach.describe(include="all")
 
-# %% [markdown] 10. Sample raster elevations and assign layers
+# %% [markdown] 10. Preserve reach elevations, fill gaps from TIFF, then assign layers
 # Rebuild from SFR_data so this section can be rerun without decrementing i/j again.
 DF_reach = SFR_data.reach_data.copy()
 DF_reach[["k", "i", "j"]] = DF_reach[["k", "i", "j"]] + 1
@@ -286,22 +288,23 @@ if SFR.Pa_Elev_TIF is not None:
         (float(Xs[int(col)]), float(Ys[int(row)]))
         for row, col in zip(DF_reach["i"], DF_reach["j"])
     ]
-    reach_raster_elevations = _sample_elevation_raster(
-        SFR.Pa_Elev_TIF,
+    reach_gpkg_elevations = pd.to_numeric(
+        DF_reach["strtop"], errors="coerce"
+    ).to_numpy(dtype=float)
+    reach_elevations, reach_tif_elevations = _fill_missing_elevations_from_raster(
+        reach_gpkg_elevations,
         reach_raster_coords,
+        SFR.Pa_Elev_TIF,
         model_crs,
     )
-    missing_raster_positions = np.flatnonzero(~np.isfinite(reach_raster_elevations))
+    missing_raster_positions = np.flatnonzero(~np.isfinite(reach_elevations))
     if len(missing_raster_positions):
-        raw_elevation_by_rno = pd.Series(
-            reach_raster_elevations,
-            index=DF_reach["rno"],
-        )
+        available_elevation_by_rno = pd.Series(reach_elevations, index=DF_reach["rno"])
         upstream_samples_by_rno = {}
         for upstream_rno, downstream_rno, elevation in zip(
             DF_reach["rno"],
             DF_reach["outreach"],
-            reach_raster_elevations,
+            reach_elevations,
         ):
             if pd.notna(downstream_rno) and np.isfinite(elevation):
                 upstream_samples_by_rno.setdefault(downstream_rno, []).append(
@@ -318,38 +321,45 @@ if SFR.Pa_Elev_TIF is not None:
         missing_reach_samples["y"] = [
             reach_raster_coords[position][1] for position in missing_raster_positions
         ]
-        missing_reach_samples["z_tif"] = reach_raster_elevations[
+        missing_reach_samples["z_gpkg"] = reach_gpkg_elevations[
             missing_raster_positions
         ]
-        missing_reach_samples["downstream_z_tif"] = missing_reach_samples[
+        missing_reach_samples["z_tif"] = reach_tif_elevations[
+            missing_raster_positions
+        ]
+        missing_reach_samples["downstream_available_elevation"] = missing_reach_samples[
             "outreach"
-        ].map(raw_elevation_by_rno)
-        missing_reach_samples["upstream_valid_z_tif"] = [
+        ].map(available_elevation_by_rno)
+        missing_reach_samples["upstream_available_elevations"] = [
             upstream_samples_by_rno.get(rno, []) for rno in missing_reach_samples["rno"]
         ]
         print(
-            f"{len(missing_raster_positions):,} reaches sample NoData from the elevation TIFF. "
-            "Inspect missing_reach_samples for their cells and neighboring samples."
+            f"{len(missing_raster_positions):,} reaches have no GeoPackage elevation "
+            "and no TIFF value. Inspect missing_reach_samples for neighboring values."
         )
         print(missing_reach_samples.head(20).to_string(index=False))
     else:
         missing_reach_samples = pd.DataFrame()
 
-    reach_raster_elevations = _fill_missing_network_elevations(
-        reach_raster_elevations,
+    reach_elevations = _fill_missing_network_elevations(
+        reach_elevations,
         DF_reach["rno"].tolist(),
         DF_reach["outreach"].tolist(),
     )
-    reach_tif_elevations = reach_raster_elevations.copy()
+    reach_elevation_sources = np.where(
+        np.isfinite(reach_gpkg_elevations),
+        "GeoPackage",
+        np.where(np.isfinite(reach_tif_elevations), "TIFF", "Network"),
+    )
     reach_layers = _assign_layers_from_elevations(
-        reach_raster_elevations,
+        reach_elevations,
         DF_reach["i"].to_numpy(dtype=int),
         DF_reach["j"].to_numpy(dtype=int),
         TOPs,
         BOTs,
         DF_reach["strthick"].to_numpy(dtype=float),
     )
-    DF_reach["strtop"] = reach_raster_elevations
+    DF_reach["strtop"] = reach_elevations
     reach_rows = DF_reach["i"].to_numpy(dtype=int)
     reach_cols = DF_reach["j"].to_numpy(dtype=int)
     reach_tops_by_layer = TOPs[:, reach_rows, reach_cols].T
@@ -361,8 +371,8 @@ if SFR.Pa_Elev_TIF is not None:
     )
     reach_layer_matches = (
         reach_positive_thickness
-        & (reach_tops_by_layer >= reach_raster_elevations[:, None])
-        & (reach_bottoms_by_layer <= reach_raster_elevations[:, None])
+        & (reach_tops_by_layer >= reach_elevations[:, None])
+        & (reach_bottoms_by_layer <= reach_elevations[:, None])
     )
     nominal_layers = np.full(len(DF_reach), -1, dtype=int)
     has_nominal_layer = reach_layer_matches.any(axis=1)
@@ -380,10 +390,12 @@ if SFR.Pa_Elev_TIF is not None:
             "outreach": DF_reach["outreach"].to_numpy(),
             "i": reach_rows,
             "j": reach_cols,
+            "z_gpkg": reach_gpkg_elevations,
             "z_tif": reach_tif_elevations,
-            "strtop": reach_raster_elevations,
+            "elevation_source": reach_elevation_sources,
+            "strtop": reach_elevations,
             "rbth": DF_reach["strthick"].to_numpy(),
-            "bed_bottom": reach_raster_elevations - DF_reach["strthick"].to_numpy(),
+            "bed_bottom": reach_elevations - DF_reach["strthick"].to_numpy(),
             "first_positive_layer": first_positive_layers + 1,
             "first_positive_top": first_positive_tops,
             "nominal_layer": np.where(has_nominal_layer, nominal_layers + 1, np.nan),
@@ -391,9 +403,9 @@ if SFR.Pa_Elev_TIF is not None:
             "assigned_layer_bot": reach_bottoms_by_layer[
                 np.arange(len(DF_reach)), reach_layers
             ],
-            "above_top": reach_raster_elevations > first_positive_tops,
+            "above_top": reach_elevations > first_positive_tops,
             "bed_bottom_above_assigned_bot": (
-                reach_raster_elevations - DF_reach["strthick"].to_numpy()
+                reach_elevations - DF_reach["strthick"].to_numpy()
                 > reach_bottoms_by_layer[np.arange(len(DF_reach)), reach_layers]
             ),
         }
@@ -415,7 +427,7 @@ if SFR.Pa_Elev_TIF is not None:
         N_L,
     )
     streambed_bottoms = np.repeat(
-        reach_raster_elevations[review_positions]
+        reach_elevations[review_positions]
         - DF_reach["strthick"].to_numpy()[review_positions],
         N_L,
     )
@@ -426,8 +438,10 @@ if SFR.Pa_Elev_TIF is not None:
             "outreach": DF_reach["outreach"].to_numpy()[reach_positions],
             "i": reach_rows[reach_positions] + 1,
             "j": reach_cols[reach_positions] + 1,
+            "z_gpkg": reach_gpkg_elevations[reach_positions],
             "z_tif": reach_tif_elevations[reach_positions],
-            "rtp": reach_raster_elevations[reach_positions],
+            "elevation_source": reach_elevation_sources[reach_positions],
+            "rtp": reach_elevations[reach_positions],
             "rbth": np.repeat(
                 DF_reach["strthick"].to_numpy()[review_positions],
                 N_L,

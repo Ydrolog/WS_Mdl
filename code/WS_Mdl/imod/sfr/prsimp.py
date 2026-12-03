@@ -38,9 +38,7 @@ class SFR_settings:
     )
 
 
-def _sample_elevation_raster(
-    Pa_TIF: str | Path, coords: list[tuple[float, float]], source_crs
-) -> np.ndarray:
+def _sample_elevation_raster(Pa_TIF: str | Path, coords: list[tuple[float, float]], source_crs) -> np.ndarray:
     """Sample band 1 of an elevation raster at coordinates in ``source_crs``.
 
     Coordinates are transformed to the raster CRS when needed. NoData and
@@ -67,6 +65,36 @@ def _sample_elevation_raster(
             value = sample[0]
             values.append(np.nan if np.ma.is_masked(value) or not np.isfinite(value) else float(value))
     return np.asarray(values, dtype=float)
+
+
+def _fill_missing_elevations_from_raster(
+    values: np.ndarray,
+    coords: list[tuple[float, float]],
+    Pa_TIF: str | Path,
+    source_crs,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Use TIFF samples only where the supplied elevations are missing.
+
+    Returns the merged elevations and a parallel array of raw TIFF samples.
+    TIFF sampling is skipped entirely when all supplied elevations are finite.
+    """
+    values = np.asarray(values, dtype=float).copy()
+    if len(coords) != len(values):
+        raise ValueError('Coordinates and elevations must have equal lengths.')
+
+    raster_values = np.full(len(values), np.nan, dtype=float)
+    missing_positions = np.flatnonzero(~np.isfinite(values))
+    if len(missing_positions):
+        missing_coords = [coords[position] for position in missing_positions]
+        missing_raster_values = _sample_elevation_raster(
+            Pa_TIF,
+            missing_coords,
+            source_crs,
+        )
+        raster_values[missing_positions] = missing_raster_values
+        valid_raster_positions = np.isfinite(missing_raster_values)
+        values[missing_positions[valid_raster_positions]] = missing_raster_values[valid_raster_positions]
+    return values, raster_values
 
 
 def _fill_missing_network_elevations(
@@ -143,9 +171,7 @@ def _fill_missing_network_elevations(
 
     missing_ids = [ids[index] for index in np.flatnonzero(np.isnan(values))]
     if missing_ids:
-        raise ValueError(
-            f'Could not fill missing elevation raster values from connected reaches: {missing_ids[:10]}'
-        )
+        raise ValueError(f'Could not fill missing elevation raster values from connected reaches: {missing_ids[:10]}')
     return values
 
 
@@ -179,11 +205,7 @@ def _assign_layers_from_elevations(
     for index, (elevation, row, col) in enumerate(zip(elevations, rows, cols)):
         cell_tops = tops[:, row, col]
         cell_bottoms = bottoms[:, row, col]
-        positive_thickness = (
-            np.isfinite(cell_tops)
-            & np.isfinite(cell_bottoms)
-            & (cell_tops > cell_bottoms)
-        )
+        positive_thickness = np.isfinite(cell_tops) & np.isfinite(cell_bottoms) & (cell_tops > cell_bottoms)
         positive_layers = np.flatnonzero(positive_thickness)
         if not len(positive_layers):
             continue
@@ -193,11 +215,7 @@ def _assign_layers_from_elevations(
         if is_above_top:
             above_top_count += 1
 
-        layer_matches = np.flatnonzero(
-            positive_thickness
-            & (cell_tops >= elevation)
-            & (cell_bottoms <= elevation)
-        )
+        layer_matches = np.flatnonzero(positive_thickness & (cell_tops >= elevation) & (cell_bottoms <= elevation))
         bed_bottom = elevation - bed_thicknesses[index]
         valid_bed_layers = positive_layers[cell_bottoms[positive_layers] < bed_bottom]
         if not len(valid_bed_layers):
@@ -214,18 +232,14 @@ def _assign_layers_from_elevations(
             if cell_bottoms[matching_layer] < bed_bottom:
                 layers[index] = matching_layer
             else:
-                deeper_candidates = valid_bed_layers[
-                    valid_bed_layers > matching_layer
-                ]
+                deeper_candidates = valid_bed_layers[valid_bed_layers > matching_layer]
                 if len(deeper_candidates):
                     layers[index] = deeper_candidates[0]
                     deeper_layer_count += 1
 
     total_reaches = len(elevations)
     percentage = 100.0 * above_top_count / total_reaches if total_reaches else 0.0
-    deeper_percentage = (
-        100.0 * deeper_layer_count / total_reaches if total_reaches else 0.0
-    )
+    deeper_percentage = 100.0 * deeper_layer_count / total_reaches if total_reaches else 0.0
     print(
         f'Above-top reaches assigned using the bed-bottom rule: '
         f'{above_top_count:,} of {total_reaches:,} ({percentage:.2f}%); '
@@ -268,9 +282,9 @@ def create_SFR_lines(
 ):
     """Create SFRmaker lines from a GeoPackage.
 
-    If ``Pa_Elev_TIF`` is provided, its midpoint samples seed the line elevations;
-    final reach elevations are sampled from their model-grid cells when connected.
-    Set ``correct_elevations`` to disable the upstream/downstream slope correction.
+    If ``Pa_Elev_TIF`` is provided, midpoint samples fill missing GeoPackage
+    elevations without replacing existing values. Set ``correct_elevations`` to
+    disable the upstream/downstream slope correction.
     """
     import sfrmaker as sfr
 
@@ -280,23 +294,23 @@ def create_SFR_lines(
     sprint(' -- Create SFR lines.', verbose_in=True, verbose_out=verbose)
     GDF = gpd.read_file(Pa_GPkg)
 
-    # %% Use raster elevations to prepare line elevations for SFRmaker.
+    # %% Fill missing GeoPackage line elevations from the raster.
     if Pa_Elev_TIF is not None:
-        if GDF.crs is None:
-            raise ValueError(f'SFR GeoPackage has no CRS: {Pa_GPkg}')
         raster_points = [geometry.interpolate(0.5, normalized=True) for geometry in GDF.geometry]
-        raster_values = _sample_elevation_raster(
-            Pa_Elev_TIF,
-            [(point.x, point.y) for point in raster_points],
-            GDF.crs,
-        )
-        raster_values = _fill_missing_network_elevations(
-            raster_values,
-            GDF['ID'].tolist(),
-            GDF['DStr_ID'].tolist(),
-        )
-        GDF['Elv_UStr'] = raster_values
-        GDF['Elv_DStr'] = raster_values
+        raster_coords = [(point.x, point.y) for point in raster_points]
+        for elevation_column in ('Elv_UStr', 'Elv_DStr'):
+            elevations = pd.to_numeric(GDF[elevation_column], errors='coerce').to_numpy(dtype=float)
+            elevations, _ = _fill_missing_elevations_from_raster(
+                elevations,
+                raster_coords,
+                Pa_Elev_TIF,
+                GDF.crs,
+            )
+            GDF[elevation_column] = _fill_missing_network_elevations(
+                elevations,
+                GDF['ID'].tolist(),
+                GDF['DStr_ID'].tolist(),
+            )
 
     # %% Ensure slope
     sprint('  - Ensure slope.', verbose_in=True, verbose_out=verbose, set_time=True)
@@ -542,7 +556,7 @@ def connect_SFR_lines_to_MF6(M: Mdl_N, debug_sfr: bool = True):
     - Pa_Cond_A: Path to primary conductance IDF file.
     - Pa_Cond_B: Path to secondary conductance IDF file. Used wherever primary Cond file has no values.
     - Pa_SFR_OBS_In: Path to SFR OBS csv file, used for adding SFR OBS to the model.
-    - Pa_SFR_Elev_TIF: Optional elevation raster sampled per reach cell; TOP/BOT select the matching layer.
+    - Pa_SFR_Elev_TIF: Optional elevation raster used only where reach elevations are missing; TOP/BOT select the matching layer.
     - Stg_Init: Path to CSV file containing initial stage values for SFR.
     """  # 666 fill with more info
 
@@ -616,9 +630,7 @@ def connect_SFR_lines_to_MF6(M: Mdl_N, debug_sfr: bool = True):
     SFR_grid = sfr.StructuredGrid(
         GDF_grid.loc[GDF_grid['k'] <= SFR_deepest_L - 1], crs=model_crs
     )  # -1 cause grid k starts at 0, L at 1
-    SFR_grid_L1 = sfr.StructuredGrid(
-        GDF_grid.loc[GDF_grid['k'] == 0], crs=model_crs
-    )  # Extract layer 1 (k=0)
+    SFR_grid_L1 = sfr.StructuredGrid(GDF_grid.loc[GDF_grid['k'] == 0], crs=model_crs)  # Extract layer 1 (k=0)
     # Check what type of object and its basic info without triggering full repr
     # print(f"Type: {type(SFR_grid)}")
     # print(f"SFR_grid object created: {SFR_grid is not None}")
@@ -668,11 +680,14 @@ def connect_SFR_lines_to_MF6(M: Mdl_N, debug_sfr: bool = True):
         DF_reach[['k', 'i', 'j']] - 1
     )  # convert to 0-based indexing for utils_assign_layers function
     if Pa_Elev_TIF is not None:
-        reach_coords = [
-            (float(Xs[int(col)]), float(Ys[int(row)]))
-            for row, col in zip(DF_reach['i'], DF_reach['j'])
-        ]
-        elevations = _sample_elevation_raster(Pa_Elev_TIF, reach_coords, model_crs)
+        reach_coords = [(float(Xs[int(col)]), float(Ys[int(row)])) for row, col in zip(DF_reach['i'], DF_reach['j'])]
+        elevations = pd.to_numeric(DF_reach['strtop'], errors='coerce').to_numpy(dtype=float)
+        elevations, _ = _fill_missing_elevations_from_raster(
+            elevations,
+            reach_coords,
+            Pa_Elev_TIF,
+            model_crs,
+        )
         elevations = _fill_missing_network_elevations(
             elevations,
             DF_reach['rno'].tolist(),
