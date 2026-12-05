@@ -22,6 +22,8 @@ from WS_Mdl.xr.convert import to_TIF as xr_to_TIF
 
 xra.set_options(use_new_combine_kwarg_defaults=True)
 
+_ZERO_THICKNESS_TOLERANCE = 1e-6
+
 # import importlib as IL
 
 
@@ -643,14 +645,44 @@ def _save_budget_control(save_budget, times):
     return xra.DataArray(settings, coords={'time': timeline[indices]}, dims='time')
 
 
+def _snap_near_zero_thickness_layers(
+    top: xra.DataArray,
+    bottom: xra.DataArray,
+) -> tuple[xra.DataArray, xra.DataArray]:
+    """Snap sub-micrometre residuals so iMOD's IDomain conversion detects pinch-outs."""
+    snapped_bottom = []
+    layer_top = top.isel(layer=0, drop=True)
+    for layer in bottom.layer.values:
+        layer_bottom = bottom.sel(layer=layer, drop=True)
+        near_zero = np.isclose(
+            layer_top,
+            layer_bottom,
+            rtol=0.0,
+            atol=_ZERO_THICKNESS_TOLERANCE,
+        )
+        layer_bottom = layer_bottom.where(~near_zero, layer_top)
+        snapped_bottom.append(layer_bottom.expand_dims(layer=[layer]))
+        layer_top = layer_bottom
+
+    bottom = xra.concat(snapped_bottom, dim='layer')
+    top = xra.concat(
+        [
+            top.isel(layer=slice(0, 1)),
+            bottom.isel(layer=slice(None, -1)).assign_coords(layer=top.layer[1:]),
+        ],
+        dim='layer',
+    )
+    return top, bottom
+
+
 def PrSimP(
     M: Mdl_N,
 ):
     """
     Prepares Sim Ins for Mdl_N following the process below:
     1. Load and regrid PRJ file to target grid (if necessary).
-    2. Load MF6 Simulation from regridded PRJ.
-    3. Load MSW Simulation from regridded PRJ and MF6 DIS.
+    2. Snap floating-point zero-thickness layers before loading the MF6 simulation.
+    3. Load MF6 and MSW simulations from the regridded PRJ.
     4. Clip both simulations to AoI.
     5. Create mask from current regridded model (not the old one).
     6. Clean up MF6 packages (remove unused packages, reformat BC packages).
@@ -680,6 +712,11 @@ def PrSimP(
         verbose_in=False,
         verbose_out=M.Sim.verbose,
     )  # Speeds up Mdl load.
+
+    PRJ_regrid['top']['top'], PRJ_regrid['bot']['bottom'] = _snap_near_zero_thickness_layers(
+        PRJ_regrid['top']['top'],
+        PRJ_regrid['bot']['bottom'],
+    )
 
     # Set outer boundaries to -1. Otherwise CHD won't be loaded properly.
     BND = PRJ_regrid['bnd']['ibound']

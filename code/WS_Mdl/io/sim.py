@@ -14,7 +14,7 @@ from WS_Mdl.core.path import Pa_log_Cfg, Pa_log_Out, Pa_WS
 from WS_Mdl.core.style import Sep, bold, dim, sprint, style_reset, warn
 from WS_Mdl.core.text import replace_MdlN
 
-__all__ = ['RunMng']
+__all__ = ['RunMng', 'unlock']
 
 
 def S_from_B(MdlN: str, iMOD5=False):
