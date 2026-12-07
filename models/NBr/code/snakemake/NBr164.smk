@@ -159,8 +159,8 @@ rule Sim: # Runs the simulation via BAT file.
         Pa_HD_OBS_Dst,
         log_RIV_OBS,
         log_DRN_OBS,
-        log_fix_MSW_area,
-        log_no_LST_Out
+        log_no_LST_Out,
+        log_fix_MSW_area
     output:
         touch(log_Sim)
     run:
@@ -258,7 +258,7 @@ rule Up_MM:
         M.Pa.PoP_Out_MdlN / f'GW_HD_OBS/metadata.txt',
         log_GXG,
         log_HD_Pctls,
-        log_Diff,
+#        log_Diff,
         log_Outlet_TS
     output:
         M.Pa.MM
@@ -269,19 +269,19 @@ rule Up_MM:
                         'End Status':   'PoPed',
                         'Up_MM'     :   1}) # Update log
 
-rule WB:
-    input:
-        log_Sim
-    output:
-        touch(log_WB)
-    run:
-        from WS_Mdl.imod.pop.wb import Diff_to_xlsx
-        Diff_to_xlsx(MdlN, M.B)
+#rule WB:
+#    input:
+#        log_Sim
+#    output:
+#        touch(log_WB)
+#    run:
+#        from WS_Mdl.imod.pop.wb import Diff_to_xlsx
+#        Diff_to_xlsx(MdlN, M.B)
 
 rule Upl: # Uploads the PoP Out files to iBridges. This is the final step of the workflow.
     input:
         M.Pa.MM,
-        log_WB
+#        log_WB
     output:
         touch(log_upload)
     run:
