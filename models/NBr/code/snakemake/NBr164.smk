@@ -230,16 +230,16 @@ rule p_HD_Pctls:
         c_HD_Bin_Pctls(MdlN)
         Up_log(MdlN, {  'HD_Pctls':   1})
 
- rule Diff_PoP_Par:
-     input:
-         log_HD_AVGs
-     output:
-         touch(log_Diff)
-     run:
-         from WS_Mdl.imod.pop.diff import Diff_PoP_Par
-         for P in l_Diff_PoP_Par:
-             Diff_PoP_Par(MdlN, M.B, P)
-         Up_log(MdlN, {'Diff_PoP_Par' :   ", ".join(l_Diff_PoP_Par)})
+rule Diff_PoP_Par:
+    input:
+        log_HD_AVGs
+    output:
+        touch(log_Diff)
+    run:
+        from WS_Mdl.imod.pop.diff import Diff_PoP_Par
+        for P in l_Diff_PoP_Par:
+            Diff_PoP_Par(MdlN, M.B, P)
+        Up_log(MdlN, {'Diff_PoP_Par' :   ", ".join(l_Diff_PoP_Par)})
 
 rule Outlet_TS:
    input:
