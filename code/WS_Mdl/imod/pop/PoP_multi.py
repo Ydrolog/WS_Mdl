@@ -4,8 +4,6 @@ PoP_multi.py - PoP for KNMI'23 scenarios (members pooled)
 Steps (always run in this order, whatever order you type them in):
     hd            Pooled statistics per scenario (AVG, yearly, yearly percentiles, GXG, percentiles, monthly, daily)
                   -> PoP/Out/<ScN>/
-    yearly_pctls  Only the percentiles over the yearly means (c_HD_Yearly_Pctls), e.g. to redo them without the rest.
-                  Runs for every local scenario and the reference (the reference must then be here or downloaded).
     download_ref  Download the reference scenario from Yoda (only needed on a future-scenario VM)
     diff          Diff = future scenario minus reference scenario -> next to the future scenario files
     upload        Upload PoP/Out/<ScN> (incl. Diff files) of the local scenarios to Yoda
@@ -35,7 +33,7 @@ import sys
 sys.stdout.reconfigure(encoding='utf-8', line_buffering=True, write_through=True)
 sys.stderr.reconfigure(encoding='utf-8', line_buffering=True, write_through=True)
 
-STEP_ORDER = ['hd', 'yearly_pctls', 'download_ref', 'diff', 'upload']
+STEP_ORDER = ['hd', 'download_ref', 'diff', 'upload']
 
 
 # =====================================================================================================================
@@ -145,13 +143,6 @@ def main(argv=None):
         for ScN, l_MdlN in a.local.items():
             print(f'===== hd_multi: {ScN} ({", ".join(l_MdlN)}) =====')
             run_hd(a, ScN, l_MdlN)
-
-    if 'yearly_pctls' in a.steps:
-        from WS_Mdl.imod.pop.hd_multi import c_HD_Yearly_Pctls
-
-        for ScN in dict.fromkeys([*a.local, a.ref]):
-            print(f'===== yearly percentiles: {ScN} =====')
-            c_HD_Yearly_Pctls(ScN, MdlN_any, l_Ls=a.layers)
 
     if 'download_ref' in a.steps:
         if a.ref in a.local:
