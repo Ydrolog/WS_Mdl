@@ -101,6 +101,7 @@ def _RunSim(args):
                 M.Pa.Smk,
                 '--cores',
                 str(cores_per_Sim),
+                '--keep-going',
             ]
 
             if no_temp:
