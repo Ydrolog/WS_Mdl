@@ -1,5 +1,7 @@
 # %% Default imports
 # import importlib as IL
+import warnings
+
 import numpy as np
 import pandas as pd
 import rioxarray  # Noqa: F401
@@ -920,17 +922,23 @@ def SFR_CBC_to_DS(MdlN: str, Pa_CBC: str = None) -> xra.Dataset:
     ).rio.write_crs('EPSG:28992')
 
 
-def SFR_Bin_to_DS(MdlN: str) -> xra.Dataset:
+def SFR_Bin_to_DS(MdlN: str, allow_partial: bool = False) -> xra.Dataset:
     """
     Lazily read SFR continuous binary observation files into a model-grid Dataset.
 
     Each ``<parameter>_<model>.SFR6.bin`` file becomes one data variable. Values
-    from multiple observations in one model cell are summed.
+    from multiple observations in one model cell are summed. When ``allow_partial``
+    is true, incomplete trailing records are ignored and all variables are
+    truncated to their common time-coordinate prefix, allowing reads during a
+    running simulation.
 
     Parameters
     ----------
     MdlN : str
         Model whose SFR observation files and grid define the output.
+    allow_partial : bool, default False
+        Whether to ignore incomplete trailing records and use only the shared
+        complete time-coordinate prefix across files.
 
     Returns
     -------
@@ -950,6 +958,8 @@ def SFR_Bin_to_DS(MdlN: str) -> xra.Dataset:
     suffix = f'_{M.MdlN}.SFR6.bin'
     data_vars = {}
     time_values = None
+    record_counts = {}
+    incomplete_records = []
 
     for Pa_Bin in Pa_Bins:
         with Pa_Bin.open('rb') as f:
@@ -1006,11 +1016,17 @@ def SFR_Bin_to_DS(MdlN: str) -> xra.Dataset:
 
         row_size = (n_obs + 1) * value_dtype.itemsize
         payload_size = Pa_Bin.stat().st_size - data_offset
-        if payload_size < 0 or payload_size % row_size:
+        if payload_size < 0:
             raise ValueError(f'{Pa_Bin} has an incomplete binary observation payload.')
+        remainder = payload_size % row_size
+        if remainder and not allow_partial:
+            raise ValueError(f'{Pa_Bin} has an incomplete binary observation payload.')
+        if remainder:
+            incomplete_records.append(Pa_Bin.name)
         n_time = payload_size // row_size
         if n_time == 0:
-            raise ValueError(f'{Pa_Bin} contains no binary observation records.')
+            raise ValueError(f'{Pa_Bin} contains no complete binary observation records.')
+        record_counts[Pa_Bin.name] = n_time
 
         data = np.memmap(
             Pa_Bin,
@@ -1022,8 +1038,20 @@ def SFR_Bin_to_DS(MdlN: str) -> xra.Dataset:
         Par_time = np.asarray(data[:, 0]).copy()
         if time_values is None:
             time_values = Par_time
-        elif not np.array_equal(time_values, Par_time):
-            raise ValueError(f'Time coordinates differ between SFR binary file {Pa_Bin} and other parameters.')
+        else:
+            shared_count = min(len(time_values), len(Par_time))
+            differing_times = np.flatnonzero(time_values[:shared_count] != Par_time[:shared_count])
+            if differing_times.size:
+                row = int(differing_times[0])
+                raise ValueError(
+                    f'Time coordinates differ between SFR binary file {Pa_Bin} and other parameters '
+                    f'at record {row}: {Par_time[row]} != {time_values[row]}.'
+                )
+            if not allow_partial and len(time_values) != len(Par_time):
+                raise ValueError(
+                    f'Time coordinates differ between SFR binary file {Pa_Bin} and other parameters '
+                    f'(record counts {len(time_values)} and {len(Par_time)}).'
+                )
 
         Par = Pa_Bin.name[: -len(suffix)].lower()
         data_vars[f'{Par}_sfr'] = (
@@ -1041,6 +1069,22 @@ def SFR_Bin_to_DS(MdlN: str) -> xra.Dataset:
                 ]
             ),
         )
+
+    common_count = min(record_counts.values())
+    unequal_counts = len(set(record_counts.values())) > 1
+    if allow_partial and (unequal_counts or incomplete_records):
+        details = ', '.join(f'{name}: {count}' for name, count in record_counts.items())
+        if incomplete_records:
+            details += f'; ignoring incomplete trailing record bytes in {", ".join(incomplete_records)}'
+        warnings.warn(
+            f'SFR binary files are being read as a partial snapshot with {common_count} shared records '
+            f'({details}).',
+            RuntimeWarning,
+            stacklevel=2,
+        )
+    for variable, (dims, values) in data_vars.items():
+        data_vars[variable] = (dims, values[:common_count])
+    time_values = time_values[:common_count]
 
     time = M.SP_1st_DT + pd.to_timedelta(time_values - 1, unit='D')
     return xra.Dataset(
@@ -1124,12 +1168,16 @@ def SFR_Bin_Par_to_TIF(
     Par='all',
     start_year: str = 'from_INI',
     end_year: str = 'from_INI',
+    allow_partial: bool = True,
 ):
     """Export selected SFR parameters from binary observation files to GeoTIFFs.
 
     ``Par`` may be ``'all'``, one dataset variable name, or an iterable of
     variable names. ``start_year`` and ``end_year`` are inclusive; ``from_INI``
-    uses the corresponding simulation year from the model INI file.
+    uses the corresponding simulation year from the model INI file. By default,
+    a running simulation is supported by using only complete records shared by
+    all binary files.
+    ``allow_partial=False`` requires complete files with matching time axes.
     """
     sprint(Sep)
     sprint('----- Exporting SFR binary parameters to TIFs -----', style=green)
@@ -1137,7 +1185,7 @@ def SFR_Bin_Par_to_TIF(
     M = Mdl_N(MdlN)
     start_year = M.SP_1st_DT.year if start_year == 'from_INI' else int(start_year)
     end_year = M.SP_last_DT.year if end_year == 'from_INI' else int(end_year)
-    DS = SFR_Bin_to_DS(MdlN)
+    DS = SFR_Bin_to_DS(MdlN, allow_partial=allow_partial)
     DS = DS.sel(time=slice(f'{start_year}-01-01', f'{end_year}-12-31'))
     if DS.sizes['time'] == 0:
         raise ValueError(f'No SFR binary observations found from {start_year} through {end_year}.')
