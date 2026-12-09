@@ -92,14 +92,18 @@ def _SFR_Bin_Stg_AVGs(DS: xra.Dataset, start_year: int, end_year: int) -> xra.Da
     )
 
 
-def c_Stg_AVGs(MdlN, start_year: str = 'from_INI', end_year: str = 'from_INI'):
+def c_Stg_AVGs(
+    MdlN,
+    start_year: str = 'from_INI',
+    end_year: str = 'from_INI',
+):
     """
     Calculate SFR stage and depth averages and save them as GeoTIFFs.
 
     Seasonal and full-period averages are calculated for the inclusive year
     range. A ``from_INI`` bound uses the corresponding simulation date in the
-    model INI file. Per-reach binary stage observations are preferred when
-    available; legacy CSV output is used otherwise.
+    model INI file. Per-reach binary stage observations are preferred, with
+    legacy CSV output used when the binary file is unavailable.
     """
     sprint(Sep)
     sprint(f'----- SFR stage & depth AVGs - {MdlN} -----\n', style=green)
@@ -122,6 +126,11 @@ def c_Stg_AVGs(MdlN, start_year: str = 'from_INI', end_year: str = 'from_INI'):
         DA = _SFR_Bin_Stg_AVGs(SFR_Bin_to_DS(MdlN), start_year, end_year)
     else:
         Pa_SFR_Out = M.Pa.Sim_Out / f'{M.MdlN}.SFR6.obs.output.csv'
+        if not Pa_SFR_Out.is_file():
+            raise FileNotFoundError(
+                f'SFR stage observations not found in binary or CSV format: '
+                f'{Pa_Stage_Bin}, {Pa_SFR_Out}'
+            )
         sprint(f'CSV: {Pa_SFR_Out} ... ', end='')
         DF_ = pd.read_csv(Pa_SFR_Out)
 
@@ -1110,14 +1119,26 @@ def SFR_CBC_Par_to_TIF(MdlN, Par='all'):
     _SFR_DS_Par_to_TIF(MdlN, DS, Par, 'CBC')
 
 
-def SFR_Bin_Par_to_TIF(MdlN, Par='all'):
+def SFR_Bin_Par_to_TIF(
+    MdlN,
+    Par='all',
+    start_year: str = 'from_INI',
+    end_year: str = 'from_INI',
+):
     """Export selected SFR parameters from binary observation files to GeoTIFFs.
 
     ``Par`` may be ``'all'``, one dataset variable name, or an iterable of
-    variable names.
+    variable names. ``start_year`` and ``end_year`` are inclusive; ``from_INI``
+    uses the corresponding simulation year from the model INI file.
     """
     sprint(Sep)
     sprint('----- Exporting SFR binary parameters to TIFs -----', style=green)
     sprint(f'--- Reading {MdlN} SFR binary DS ... ', end='', set_time=True, verbose_out=False)
+    M = Mdl_N(MdlN)
+    start_year = M.SP_1st_DT.year if start_year == 'from_INI' else int(start_year)
+    end_year = M.SP_last_DT.year if end_year == 'from_INI' else int(end_year)
     DS = SFR_Bin_to_DS(MdlN)
+    DS = DS.sel(time=slice(f'{start_year}-01-01', f'{end_year}-12-31'))
+    if DS.sizes['time'] == 0:
+        raise ValueError(f'No SFR binary observations found from {start_year} through {end_year}.')
     _SFR_DS_Par_to_TIF(MdlN, DS, Par, 'binary')

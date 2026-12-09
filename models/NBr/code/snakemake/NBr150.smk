@@ -307,7 +307,7 @@ rule GXG:
     run:
         GXG_start = max(DT(M.SP_1st_DT.year, 4, 1), M.SP_1st_DT)
         GXG_end = min(DT(M.SP_last_DT.year, 4, 1), M.SP_last_DT)
-        
+
         if (GXG_end - GXG_start).days > 365:
             from WS_Mdl.imod.pop.hd import c_HD_Bin_GXGs
             c_HD_Bin_GXGs(MdlN) # Calculate GXG and save as TIFs

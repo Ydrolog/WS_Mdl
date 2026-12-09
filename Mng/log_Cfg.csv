@@ -260,8 +260,8 @@ Used RIV_Detail stages instead of the depth rule we were using.","Queued","Runni
 "166","NBr","166","NBr166","140","NBr140","MK","Test","iMOD5 to coarsen domain to 100x100 - NBr+3Km. To create metaswap area_svat.inp
 Run via Mdl_Prep_NBr125.bat. Not via RunMng/Smk.","Queued","Stopped Manually"
 "167","NBr","167","NBr167","156","NBr156","MK","Sc","KNMI23' Synthetic Hi (1991-2020) - Ensembe #1 - 100x100","Queued",""
-"168","NBr","168","NBr168","167","NBr167","MK","Sc","KNMI23' Synthetic Hi (1991-2020) - Ensembe #2 - 100x100","Queued",""
-"169","NBr","169","NBr169","168","NBr168","MK","Sc","KNMI23' Synthetic Hi (1991-2020) - Ensembe #7 - 100x100","Queued",""
+"168","NBr","168","NBr168","167","NBr167","MK","Sc","KNMI23' Synthetic Hi (1991-2020) - Ensembe #2 - 100x100","Queued","Failed"
+"169","NBr","169","NBr169","168","NBr168","MK","Sc","KNMI23' Synthetic Hi (1991-2020) - Ensembe #7 - 100x100","Queued","Failed"
 "170","NBr","170","NBr170","169","NBr169","MK","Sc","KNMI23' CC 2050 Hd (2036-2065) - Ensembe #1 - 100x100","Queued",""
 "171","NBr","171","NBr171","170","NBr170","MK","Sc","KNMI23' CC 2050 Hd (2036-2065) - Ensembe #2 - 100x100","Queued",""
 "172","NBr","172","NBr172","171","NBr171","MK","Sc","KNMI23' CC 2050 Hd (2036-2065) - Ensembe #7 - 100x100","Queued",""
