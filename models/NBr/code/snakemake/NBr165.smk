@@ -20,6 +20,7 @@ os.environ["PYTHONUNBUFFERED"] = "1"        # Set Python to unbuffered mode (out
 MdlN            =   'NBr165'
 MdlN_SFR_GPkg   =   'NBr165'
 MdlN_MM_B       =   'NBr114'
+MdlN_PoP_B      =   'NBr145'
 
 ## Paths
 M                   =   Mdl_N(MdlN)
@@ -291,7 +292,7 @@ rule p_HD_OBS_TS:
         touch(M.Pa.PoP_Out_MdlN / f'GW_HD_OBS/metadata.txt')
     run:
         from WS_Mdl.imod.pop.hd import p_HD_OBS_TS
-        p_HD_OBS_TS(MdlN)
+        p_HD_OBS_TS(MdlN, MdlN_PoP)
         Up_log(MdlN, {'p_HD_OBS_TS' :   1})
 
 rule GXG:
@@ -329,7 +330,7 @@ rule Diff_PoP_Par:
     run:
         from WS_Mdl.imod.pop.diff import Diff_PoP_Par
         for P in l_Diff_PoP_Par:
-            Diff_PoP_Par(MdlN, M.B, P)
+            Diff_PoP_Par(MdlN, MdlN_PoP_B, P)
         Up_log(MdlN, {'Diff_PoP_Par' :   ", ".join(l_Diff_PoP_Par)})
 
 rule Outlet_TS:
@@ -367,7 +368,7 @@ rule WB:
         touch(log_WB)
     run:
         from WS_Mdl.imod.pop.wb import Diff_to_xlsx
-        Diff_to_xlsx(MdlN, M.B)
+        Diff_to_xlsx(MdlN, MdlN_PoP_B)
 
 rule Upl: # Uploads the PoP Out files to iBridges. This is the final step of the workflow.
     input:
