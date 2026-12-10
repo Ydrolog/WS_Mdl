@@ -8,6 +8,7 @@ from multiprocessing import Pool, cpu_count
 import pandas as pd
 from colored import attr, fg
 from send2trash import send2trash
+
 from WS_Mdl.core.log import DF_match_MdlN, Up_log, get_B, read_log_csv
 from WS_Mdl.core.mdl import Mdl_N
 from WS_Mdl.core.path import Pa_log_Cfg, Pa_log_Out, Pa_WS
@@ -562,4 +563,4 @@ def freeze_pixi_env(MdlN: str, lock_timeout_s: int = 120):
 def unlock(Mld: str):
     """Deletes snakemake lock files for a given model."""
 
-    os.rmdir(Pa_WS / f'models/{Mld}/code/.snakemake/lock')  # Delete the lock folder
+    os.rmdir(Pa_WS / f'models/{Mld}/.snakemake/lock')  # Delete the lock folder
