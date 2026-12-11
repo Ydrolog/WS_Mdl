@@ -1,47 +1,44 @@
 
 """
 spinup_check.py - Spin-up check: head time series at a few points, read from the MF6 HD_OBS_L binary.
- 
+
 Why: the 2050 runs start from heads of the historic period, so the heads are too high at first and sink towards
 the new equilibrium. These time series show how many years that takes, which decides SKIP_YEARS in PoP_multi.py.
- 
-How it reads the 77 GB file without loading it:
-    The MF6 observation binary is: a 100-character header, the number of observations, their names, and then per
-    time step 1 time value followed by 1 value per observation. The file is opened as a memory map, and per time step
-    only the columns of the requested points are read. The reading time therefore depends on the number of points
-    and time steps, not on the size of the model.
- 
+
 Points CSV (1 row per point; column names are not case-sensitive)
     ID, L, X, Y
- 
-1 VM = 1 scenario: set SCENARIOS to the members on this VM
+
+1 VM = 1 scenario: give the members of that scenario with --scenario.
 
 Outputs in <PoP>/Out/SpinUp/<scenario>/:
     TS_daily.csv            daily head per point and member (long format: scenario, member, ID, date, head)
     TS_annual.csv           annual mean head per point, member and simulated year (year 1 = first year of the run)
     TS_points.html          per point: daily head (thin) and 365-day running mean (thick), per member (interactive)
     TS_annual_anomaly.html  annual mean minus the mean of the last N_LAST years, per point (thin) and median (thick)
- 
-Run from the pixi shell:  python -u spinup_check.py
+
+Run from the pixi shell:
+    python spinup_check.py --scenario Hd_2050 NBr131 NBr132 NBr133
+
+All options:
+    --scenario NAME MEMBER [MEMBER ...]   scenario name followed by its members; repeat for more scenarios (required)
+    --csv PATH                            points CSV (default: spinup_points.csv next to this script)
+    --years N                             first N years of every run to read (default: 10)
+    --n-last N                            the last N years read are the comparison level in the anomaly figure (default: 3)
+    --pa-bin MEMBER=PATH                  explicit HD_OBS_L*.bin for a member, instead of searching in its MF6 folder; repeatable
 """
- 
+
+import argparse
 import math
 import sys
 from pathlib import Path
- 
+
 import numpy as np
 import pandas as pd
- 
+
 sys.stdout.reconfigure(encoding='utf-8', line_buffering=True, write_through=True)
- 
-# --- Input -----------------------------------------------------------------------------------------------------------
-CSV_POINTS = r'G:\code\WS_Mdl\imod\pop\spinup_points.csv' 
-SCENARIOS = {  
-    'Hd_2050': ['NBr131', 'NBr132', 'NBr133'],
-}
-N_YEARS = 10  # first N years of every run
-N_LAST = 3  # the last N_LAST years read are the comparison level in the anomaly figure
-PA_BIN = {}  
+
+DEFAULT_CSV = Path(__file__).resolve().parent / 'spinup_points.csv'
+
 # ---------------------------------------------------------------------------------------------------------------------
 def r_OBS_Bin_header(Pa_Bin):
     """Reads the header of an MF6 observation binary. Returns a dict with the layout of the data part."""
@@ -228,26 +225,64 @@ def p_annual_anomaly(DF_annual, Pa_Out, n_last):
     fig.write_html(Pa_Out, include_plotlyjs='directory')
 
 
-def main():
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(
+        description='Spin-up check: head time series at a few points, read from the MF6 HD_OBS_L binary.',
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    p.add_argument('--scenario', nargs='+', action='append', required=True, metavar=('NAME', 'MEMBER'),
+                   help='Scenario name followed by its member model names, e.g. --scenario Hd_2050 NBr131 NBr132 NBr133. '
+                        'Repeat the option for more scenarios.')
+    p.add_argument('--csv', type=Path, default=DEFAULT_CSV, help='Points CSV with columns ID, L, X, Y (or R, C).')
+    p.add_argument('--years', type=int, default=10, help='Read the first N years of every run.')
+    p.add_argument('--n-last', type=int, default=3,
+                   help='The last N years read are the comparison level in the anomaly figure.')
+    p.add_argument('--pa-bin', action='append', default=[], metavar='MEMBER=PATH',
+                   help='Explicit HD_OBS_L*.bin for a member instead of searching its MF6 folder. Repeatable.')
+    a = p.parse_args(argv)
+
+    scenarios = {}
+    for name, *members in a.scenario:
+        if not members:
+            p.error(f'--scenario {name}: give at least one member after the scenario name.')
+        if name in scenarios:
+            p.error(f'--scenario {name} is given twice.')
+        scenarios[name] = members
+
+    pa_bin = {}
+    for item in a.pa_bin:
+        member, sep, path = item.partition('=')
+        if not sep or not member or not path:
+            p.error(f'--pa-bin expects MEMBER=PATH, got {item!r}.')
+        pa_bin[member] = path
+
+    if not a.csv.exists():
+        p.error(f'Points CSV not found: {a.csv}')
+    if a.years < 1 or a.n_last < 1 or a.n_last > a.years:
+        p.error('--years and --n-last must be >= 1, and --n-last cannot exceed --years.')
+    return a.csv, scenarios, a.years, a.n_last, pa_bin
+
+
+def main(csv_points, scenarios, n_years, n_last, pa_bin):
     from WS_Mdl.core.mdl import Mdl_N
 
-    DF_pts_in = pd.read_csv(CSV_POINTS)
-    M0 = Mdl_N(next(iter(SCENARIOS.values()))[0])
+    DF_pts_in = pd.read_csv(csv_points)
+    M0 = Mdl_N(next(iter(scenarios.values()))[0])
     DF_pts = points_to_names(DF_pts_in, M0)
-    print(f'--- {len(DF_pts)} points, first {N_YEARS} years:')
+    print(f'--- {len(DF_pts)} points, first {n_years} years:')
     print(DF_pts[['ID', 'L', 'R', 'C', 'name']].to_string(index=False))
 
     l_daily = []
-    for ScN, l_MdlN in SCENARIOS.items():
+    for ScN, l_MdlN in scenarios.items():
         for MdlN in l_MdlN:
             M = Mdl_N(MdlN)
-            Pa_Bin = Path(PA_BIN[MdlN]) if MdlN in PA_BIN else next(M.Pa.MF6.rglob('HD_OBS_L*.bin'), None)
+            Pa_Bin = Path(pa_bin[MdlN]) if MdlN in pa_bin else next(M.Pa.MF6.rglob('HD_OBS_L*.bin'), None)
             if Pa_Bin is None or not Pa_Bin.exists():
-                raise FileNotFoundError(f'🔴 - No HD_OBS_L*.bin for {MdlN} in {M.Pa.MF6}. Set it in PA_BIN.')
+                raise FileNotFoundError(f'🔴 - No HD_OBS_L*.bin for {MdlN} in {M.Pa.MF6}. Pass it with --pa-bin {MdlN}=PATH.')
             print(f'--- {ScN} {MdlN}: {Pa_Bin}')
             header = r_OBS_Bin_header(Pa_Bin)
             print(f'    {header["nobs"]:,} observations, {header["n_steps"]:,} time steps, {header["dtype"]}')
-            DF = r_OBS_Bin_points(header, list(DF_pts['name']), M.SP_1st_DT, N_YEARS)
+            DF = r_OBS_Bin_points(header, list(DF_pts['name']), M.SP_1st_DT, n_years)
             DF.columns = list(DF_pts['ID'])
             print(f'    read {DF.index[0].date()} - {DF.index[-1].date()} ({len(DF):,} days)')
             l_daily.append(
@@ -255,7 +290,7 @@ def main():
             )
 
     DF_daily = pd.concat(l_daily, ignore_index=True)[['scenario', 'member', 'ID', 'date', 'head']]
-    Pa_Out = M0.Pa.PoP / 'Out' / 'SpinUp' / '_'.join(SCENARIOS)
+    Pa_Out = M0.Pa.PoP / 'Out' / 'SpinUp' / '_'.join(scenarios)
     Pa_Out.mkdir(parents=True, exist_ok=True)
     DF_daily.to_csv(Pa_Out / 'TS_daily.csv', index=False)
 
@@ -265,9 +300,9 @@ def main():
 
     DF_annual.to_csv(Pa_Out / 'TS_annual.csv', index=False)
     p_points(DF_daily, DF_pts, Pa_Out / 'TS_points.html')
-    p_annual_anomaly(DF_annual, Pa_Out / 'TS_annual_anomaly.html', N_LAST)
+    p_annual_anomaly(DF_annual, Pa_Out / 'TS_annual_anomaly.html', n_last)
     print(f'🟢 Saved to {Pa_Out}')
 
 
 if __name__ == '__main__':
-    main()
+    main(*parse_args())
