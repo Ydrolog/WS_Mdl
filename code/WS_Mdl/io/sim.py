@@ -563,4 +563,4 @@ def freeze_pixi_env(MdlN: str, lock_timeout_s: int = 120):
 def unlock(Mld: str):
     """Deletes snakemake lock files for a given model."""
 
-    os.rmdir(Pa_WS / f'models/{Mld}/.snakemake/lock')  # Delete the lock folder
+    os.rmdir(Pa_WS / f'models/{Mld}/.snakemake/locks')  # Delete the lock folder
