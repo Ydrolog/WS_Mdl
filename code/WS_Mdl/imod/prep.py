@@ -43,7 +43,6 @@ def Sim(
             Pa_GPkg=SFR.Pa_Gpkg,
             verbose=M.Sim.verbose,
             correct_elevations=SFR.correct_elevations,
-            Pa_Elev_TIF=SFR.Pa_Elev_TIF,
             pre='--- SFRmaker\n -- Creating SFR lines.\n',
             verbose_in=True,
             verbose_out=M.Sim.verbose,

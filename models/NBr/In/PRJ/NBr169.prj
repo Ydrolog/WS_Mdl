@@ -25,11 +25,15 @@
 007,EXTRA FILES
 ..\..\In\CAP\fact_svat\NBr1\fact_svat.inp
 ..\..\In\CAP\luse_svat\NBr1\luse_svat.inp
-..\..\In\CAP\mete_grid\NBr157\mete_grid.inp
+..\..\In\CAP\mete_grid\NBr158\mete_grid.inp
 ..\..\In\CAP\para_sim\NBr120\para_sim.inp
 ..\..\In\CAP\init_svat\NBr1\init_svat.inp
 ..\..\In\CAP\tiop_sim\NBr120\tiop_sim.inp
 ..\..\In\CAP\sel_key_svat_per\NBr1\sel_key_svat_per.inp
+
+1,(OBS),0,  OBSERVATION PACKAGE
+001,001
+1,2, 000,   1.000000    ,   0.000000    ,  -999.9900    ,'..\..\In\OBS\HD_OBS_WEL\NBr76\GWL_NBr76.ipf'
 
 0001,(BND),1, Boundary Condition
 001,037
@@ -506,7 +510,7 @@
  1,2, 037,   1000   ,   1.000000    ,  -999.9900    ,  '..\..\In\HFB\regis_beegden_NBr1.GEN' >>> (hfb) horizontal barrier flow (gen) <<<
 
 0001,(DRN),1, Drainage
-1993-01-01 00:00:00
+1991-01-01 00:00:00
 002,003
  1,2, 001,   1.000000    ,   0.000000    ,  -999.9900   ,'..\..\In\DRN\DRN_Cond_buis_NBr1.IDF'
  1,2, 001,   1.000000    ,   0.000000    ,  -999.9900   ,'..\..\In\DRN\DRN_Cond_MV_25M_MODEL_NBr1.IDF'
@@ -562,7 +566,7 @@ summer
 1,1,     0,   1.000000    ,   0.000000  ,1.0,''
 
 0001,(WEL),1, Wells
-1993-01-01 00:00:00
+1991-01-01 00:00:00
 001,003
  1,2, 000,   1.000000    ,   0.000000    ,  -999.9900    ,..\..\In\WEL\WEL_Ind_Aa_and_Maas_T_NBr1.ipf
  1,2, 000,   1.000000    ,   0.000000    ,  -999.9900    ,..\..\In\WEL\WEL_Ind_Br_T_NBr1.ipf

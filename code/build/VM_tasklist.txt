@@ -40,4 +40,4 @@ g:\code\build\launch_PS_pixi_noWT.bat
 
 
 Useful commands to use after:
-WS_Mdl RunMng cores=7 freeze_env=off
+WS_Mdl RunMng cores=7 freeze_env=off Sims=NBrX,NBrY
