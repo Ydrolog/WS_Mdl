@@ -292,7 +292,7 @@ rule p_HD_OBS_TS:
         touch(M.Pa.PoP_Out_MdlN / f'GW_HD_OBS/metadata.txt')
     run:
         from WS_Mdl.imod.pop.hd import p_HD_OBS_TS
-        p_HD_OBS_TS(MdlN, MdlN_PoP)
+        p_HD_OBS_TS(MdlN, MdlN_PoP_B)
         Up_log(MdlN, {'p_HD_OBS_TS' :   1})
 
 rule GXG:
