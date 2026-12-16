@@ -14,10 +14,8 @@ from WS_Mdl.imod.mf6.bin import to_DF
 @dataclass
 class SFR_settings:
     Pa_Gpkg: str | Path  # Main SFR geopackage. # 666 details about required columns need to be written.
-    Pa_Cond_A: str | Path  # Primary conductance file for SFR. This is required.
-    Pa_Cond_B: str | Path | None = (
-        None  # Optional secondary conductance file for SFR. If not specified, only the primary conductance file will be used.
-    )
+    Pa_Cond_A: str | Path  # Fallback conductance. B will be used wherever available.
+    Pa_Cond_B: str | Path | None = None  # Primary conductance. If not provided, Pa_Cond_A will be used everywhere.
     Pa_OBS_In: str | Path | None = None  # OBS for SFR (CSV file). Example: g:\code\WS_Mdl\Auxi\examples\SFR_OBS_Pnt_CSV
     connect_Pkgs: tuple = ()  # Option to connect DRN to SFR via MVR.
     Pa_Shp_connect_Pkgs: str | Path | None = (
@@ -30,7 +28,9 @@ class SFR_settings:
     minimum_reach_length: float = 5.0
     one_reach_per_cell: bool = False
     consolidate_conductance: bool = False  # cIf True, the conductance of multiple reaches in the same cell will be consolidated into a single reach.
-    Pa_Elev_TIF: str | Path | None = None  # Optional raster sampled at reach-cell centers when a reach elevation is missing.
+    Pa_Elev_TIF: str | Path | None = (
+        None  # Optional raster sampled at reach-cell centers when a reach elevation is missing.
+    )
     correct_elevations: bool = True  # Correct reaches whose upstream elevation is below their downstream elevation.
     Stg_Init: Path | None = (
         None  # Optional CSV file containing initial stage values for SFR. If not specified, the initial stage are set to the top of the streambed by MF6 by default.
@@ -651,9 +651,7 @@ def connect_SFR_lines_to_MF6(M: Mdl_N, debug_sfr: bool = True):
     DF_reach[['k', 'i', 'j']] = (
         DF_reach[['k', 'i', 'j']] - 1
     )  # convert to 0-based indexing for utils_assign_layers function
-    reach_elevations = pd.to_numeric(
-        DF_reach['strtop'], errors='coerce'
-    ).to_numpy(dtype=float)
+    reach_elevations = pd.to_numeric(DF_reach['strtop'], errors='coerce').to_numpy(dtype=float)
     line_elevations = M.lines.df.set_index('id')
     missing_line_ids = line_elevations.index[
         ~np.isfinite(pd.to_numeric(line_elevations['elevup'], errors='coerce'))

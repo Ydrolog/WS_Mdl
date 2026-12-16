@@ -47,6 +47,8 @@ Pa_Shp_catchment        =   M.Pa.PoP / r'common\Pgn\Chaamse_beek\catchment_chaam
 ## Temp files - for completion validation. To re-run a rule, delete the coresponding temp file.
 Pa_temp                 =   M.Pa.Smk.parent / 'temp'
 log_Init                =   Pa_temp / f"Log_init_{MdlN}"
+log_RIV_OBS             =   Pa_temp / f"Log_RIV_OBS_{MdlN}"
+log_DRN_OBS             =   Pa_temp / f"Log_DRN_OBS_{MdlN}"
 log_fix_MSW_area        =   Pa_temp / f"Log_fix_MSW_area_{MdlN}"
 log_no_LST_Out          =   Pa_temp / f"log_no_LST_Out_{MdlN}"
 log_Sim                 =   Pa_temp / f"Log_Sim_{MdlN}"
@@ -100,6 +102,32 @@ rule Mdl_Prep: # Prepares Sim Ins (from Ins) via BAT file.
         Sim(M, SFR=False)
 
 ## -- PrSimP --
+rule add_RIV_OBS:
+    input:
+        M.Pa.NAM_Sim,
+    output:
+        log_RIV_OBS
+    run:
+        from WS_Mdl.imod.mf6.obs import add_within_polygon
+        add_within_polygon(Pa_Shp =  r'G:\models\NBr\PoP\common\Pgn\Chaamse_beek\catchment_chaamsebeek_ulvenhout.shp',
+            MdlN = MdlN,
+            Pkg = 'RIV',
+            Opt = """BEGIN OPTIONS\n  DIGITS 4\n  PRINT_INPUT\nEND OPTIONS\n\n""")
+        Path(output[0]).touch() # Create the file to mark the rule as done.
+
+rule add_DRN_OBS:
+    input:
+        M.Pa.NAM_Sim
+    output:
+        log_DRN_OBS
+    run:
+        from WS_Mdl.imod.mf6.obs import add_within_polygon
+        add_within_polygon(Pa_Shp = r'G:\models\NBr\PoP\common\Pgn\Chaamse_beek\catchment_chaamsebeek_ulvenhout.shp',
+            MdlN = MdlN,
+            Pkg = 'DRN',
+            Opt = """BEGIN OPTIONS\n DIGITS 4\n  PRINT_INPUT\nEND OPTIONS\n\n""")
+        Path(output[0]).touch() # Create the file to mark the rule as done.
+
 rule add_HD_OBS_copy: # Copying so I can manually make a file that contains OBS for both OBS Pnts and whole layers.
     input:
         M.Pa.NAM_Sim
@@ -138,6 +166,8 @@ rule no_LST_Out:
 ## -- Sim ---
 rule Sim: # Runs the simulation via BAT file.
     input:
+        log_RIV_OBS,
+        log_DRN_OBS,
         Pa_HD_OBS_Dst,
         log_fix_MSW_area,
         log_no_LST_Out
