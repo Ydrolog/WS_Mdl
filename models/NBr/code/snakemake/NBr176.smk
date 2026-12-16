@@ -204,8 +204,6 @@ rule p_HD_Pctls:
 
 rule Diff_PoP_Par:
     input:
-        log_SFR_Stg,
-        log_SFR_Bin,
         log_HD_AVGs
     output:
         touch(log_Diff)
@@ -247,7 +245,7 @@ rule WB:
     input:
         log_Sim
     output:
-        touch(log_WB, MdlN_PoP_B)
+        touch(log_WB)
     run:
         from WS_Mdl.imod.pop.wb import Diff_to_xlsx
         Diff_to_xlsx(MdlN, MdlN_PoP_B)
