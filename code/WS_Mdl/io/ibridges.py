@@ -1,17 +1,38 @@
 import os
 import tarfile
+import time
 import warnings
+from collections.abc import Callable
 from fnmatch import fnmatch
 from pathlib import Path
+from typing import Literal, TypeVar
 
 from ibridges import IrodsPath as iPa
 from ibridges import Session, download, upload
+from irods.exception import NetworkException
 from tqdm import tqdm
+
 from WS_Mdl.core.defaults import Pa_WS
 from WS_Mdl.core.mdl import Mdl_N
 from WS_Mdl.core.style import VERBOSE, Sep, Sep_2, blue, bold, green, sprint, style_reset, warn
 
 __all__ = ['Dl', 'Dl_Sim_Out', 'Upl_Sim_Out', 'extract_archive', 'get_Pw']
+
+_T = TypeVar('_T')
+
+
+def _retry_network(operation: Callable[[], _T], description: str, retries: int = 3) -> _T:
+    attempt = 0
+    while True:
+        try:
+            return operation()
+        except NetworkException:
+            if attempt >= retries:
+                raise
+            delay = min(2**attempt, 30)
+            sprint(f'{warn}Connection interrupted while {description}; retrying in {delay}s ({attempt + 1}/{retries})')
+            time.sleep(delay)
+            attempt += 1
 
 
 def l_Fis_Exc(Pa: Path | str, l_exceptions=['.7z', '.aux', '.xml'], verbose: bool = True):
@@ -202,6 +223,7 @@ def Dl(
     subdir='research-ws-imod',
     decompress: bool = True,
     Pa_base: str | Path = Path('G:/'),
+    retries: int = 3,
 ):
     """
     Downloads an iBridges file/folder, e.g.: Dl('models/NBr/code/snakemake/log', S, overwrite=True)
@@ -209,27 +231,36 @@ def Dl(
     Successful archives are retained with a .extracted completion marker. With
     overwrite=False, existing downloads and completed extractions are skipped.
     Failed extraction removes the archive for retry on the next download.
+    Transient iRODS network errors are retried up to `retries` times with exponential backoff.
     """
 
     Pa_Rmt = iPa(S, '~') / subdir / F
     Pa_Loc = Path(Pa_base) / F
 
-    if Pa_Rmt.dataobject_exists():
+    if _retry_network(Pa_Rmt.dataobject_exists, f'checking {F}', retries=retries):
         if not Pa_Loc.parent.exists():
             Pa_Loc.parent.mkdir(parents=True, exist_ok=True)
         print('1/1', Pa_Loc)
         if overwrite or not Pa_Loc.exists():
-            download(Pa_Rmt, Pa_Loc, overwrite=overwrite, on_error=on_error)
+            _retry_network(
+                lambda: download(Pa_Rmt, Pa_Loc, overwrite=overwrite, on_error=on_error),
+                f'downloading {F}',
+                retries=retries,
+            )
         else:
             print(f'Skipping existing file: {Pa_Loc}')
 
-    elif Pa_Rmt.collection_exists():
+    elif _retry_network(Pa_Rmt.collection_exists, f'checking {F}', retries=retries):
         Dest = Pa_Loc.parent
         if not Dest.exists():
             Dest.mkdir(parents=True, exist_ok=True)
 
         sprint(f'Downloading folder:\n{Pa_Rmt} -> {Pa_Loc}')
-        download(Pa_Rmt, Dest, overwrite=overwrite, on_error=on_error)
+        _retry_network(
+            lambda: download(Pa_Rmt, Dest, overwrite=overwrite, on_error=on_error),
+            f'downloading {F}',
+            retries=retries,
+        )
     else:
         sprint(f'{warn}Remote path not found: {Pa_Rmt}')
         return
@@ -324,6 +355,7 @@ def Dl_Sim_Out(
     l_Fi_MSW: list[str] | None = ['*tot_svat_dtgw.csv'],
     l_Fi_MF6: list[str] | None = ['*.lst'],
     overwrite: bool = False,
+    drive: str | Literal[False] | None = 'G:',
 ):
     """
     Downloads PoPed Out, Smk related files, and matching MSW/MF6 files for one or more MdlNs.
@@ -331,6 +363,7 @@ def Dl_Sim_Out(
     Accepts a list, multiple positional model names, or comma-separated names.
     MSW/MF6 patterns are matched recursively against filenames in their remote collections.
     Existing local files are replaced only when overwrite=True.
+    Downloads default to drive G:. Set drive=None or drive=False to retain the existing destination drives.
     """
 
     l_MdlN = [MdlN] if isinstance(MdlN, str) else list(MdlN)
@@ -343,10 +376,13 @@ def Dl_Sim_Out(
 
         S = iB_session()
         M = Mdl_N(i)
+        Pa_download_base = Path(f'{drive}{os.sep}') if drive else Path('G:/')
 
         Pa_Rmt_base = iPa(S, '~') / 'research-ws-imod'
         for Pa_root, l_patterns in ((M.Pa.MSW, l_Fi_MSW), (M.Pa.MF6, l_Fi_MF6)):
             Pa_base, F_root = _split_models_path(Pa_root)
+            if drive:
+                Pa_base = Pa_download_base
             Pa_Rmt_root = Pa_Rmt_base / F_root.as_posix()
             if not Pa_Rmt_root.collection_exists():
                 continue
@@ -356,14 +392,14 @@ def Dl_Sim_Out(
 
         # PoP files
         sprint(' -- Downloading PoP Out files ...', set_time=True)
-        Dl(f'models/{M.alias}/PoP/Out/{i}', S, overwrite=overwrite)
-        Dl(f'models/{M.alias}/PoP/In', S, overwrite=overwrite)
+        Dl(f'models/{M.alias}/PoP/Out/{i}', S, overwrite=overwrite, Pa_base=Pa_download_base)
+        Dl(f'models/{M.alias}/PoP/In', S, overwrite=overwrite, Pa_base=Pa_download_base)
         sprint(' -- 🟢', print_time=True)
 
         # Smk files
         sprint(' -- Downloading Smk files ...', set_time=True)
-        Dl(f'models/{M.alias}/code/snakemake/log', S, overwrite=overwrite)
-        Dl(f'models/{M.alias}/code/snakemake/DAG', S, overwrite=overwrite)
-        Dl(f'models/{M.alias}/code/snakemake/temp', S, overwrite=overwrite)
+        Dl(f'models/{M.alias}/code/snakemake/log', S, overwrite=overwrite, Pa_base=Pa_download_base)
+        Dl(f'models/{M.alias}/code/snakemake/DAG', S, overwrite=overwrite, Pa_base=Pa_download_base)
+        Dl(f'models/{M.alias}/code/snakemake/temp', S, overwrite=overwrite, Pa_base=Pa_download_base)
         sprint(' -- 🟢', print_time=True)
         sprint(Sep)

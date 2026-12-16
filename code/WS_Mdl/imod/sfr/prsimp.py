@@ -1,4 +1,3 @@
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -31,7 +30,7 @@ class SFR_settings:
     minimum_reach_length: float = 5.0
     one_reach_per_cell: bool = False
     consolidate_conductance: bool = False  # cIf True, the conductance of multiple reaches in the same cell will be consolidated into a single reach.
-    Pa_Elev_TIF: str | Path | None = None  # Optional raster used for final reach elevations and layer selection.
+    Pa_Elev_TIF: str | Path | None = None  # Optional raster sampled at reach-cell centers when a reach elevation is missing.
     correct_elevations: bool = True  # Correct reaches whose upstream elevation is below their downstream elevation.
     Stg_Init: Path | None = (
         None  # Optional CSV file containing initial stage values for SFR. If not specified, the initial stage are set to the top of the streambed by MF6 by default.
@@ -278,13 +277,12 @@ def create_SFR_lines(
     verbose: bool,
     debug_sfr: bool = True,
     correct_elevations: bool = True,
-    Pa_Elev_TIF: str | Path | None = None,
 ):
     """Create SFRmaker lines from a GeoPackage.
 
-    If ``Pa_Elev_TIF`` is provided, midpoint samples fill missing GeoPackage
-    elevations without replacing existing values. Set ``correct_elevations`` to
-    disable the upstream/downstream slope correction.
+    Missing GeoPackage elevations remain missing here; optional TIFF sampling
+    and network filling are applied later to individual reaches. Set
+    ``correct_elevations`` to disable the upstream/downstream slope correction.
     """
     import sfrmaker as sfr
 
@@ -293,24 +291,6 @@ def create_SFR_lines(
     # %% Load GPkg
     sprint(' -- Create SFR lines.', verbose_in=True, verbose_out=verbose)
     GDF = gpd.read_file(Pa_GPkg)
-
-    # %% Fill missing GeoPackage line elevations from the raster.
-    if Pa_Elev_TIF is not None:
-        raster_points = [geometry.interpolate(0.5, normalized=True) for geometry in GDF.geometry]
-        raster_coords = [(point.x, point.y) for point in raster_points]
-        for elevation_column in ('Elv_UStr', 'Elv_DStr'):
-            elevations = pd.to_numeric(GDF[elevation_column], errors='coerce').to_numpy(dtype=float)
-            elevations, _ = _fill_missing_elevations_from_raster(
-                elevations,
-                raster_coords,
-                Pa_Elev_TIF,
-                GDF.crs,
-            )
-            GDF[elevation_column] = _fill_missing_network_elevations(
-                elevations,
-                GDF['ID'].tolist(),
-                GDF['DStr_ID'].tolist(),
-            )
 
     # %% Ensure slope
     sprint('  - Ensure slope.', verbose_in=True, verbose_out=verbose, set_time=True)
@@ -327,14 +307,6 @@ def create_SFR_lines(
             verbose_in=True,
             verbose_out=verbose,
             indent=0,
-        )
-
-    # %% Check NaN counts
-    NaN_count_UStr = GDF['Elv_UStr'].isna().sum()
-    NaN_count_DStr = GDF['Elv_DStr'].isna().sum()
-    if NaN_count_UStr > 0 or NaN_count_DStr > 0:
-        sys.exit(
-            f'ERROR: There are {NaN_count_UStr} NaN values in Elv_UStr and {NaN_count_DStr} NaN values in Elv_DStr. Please fill these values before proceeding.'
         )
 
     # %% Enumerate segments by slope
@@ -679,31 +651,45 @@ def connect_SFR_lines_to_MF6(M: Mdl_N, debug_sfr: bool = True):
     DF_reach[['k', 'i', 'j']] = (
         DF_reach[['k', 'i', 'j']] - 1
     )  # convert to 0-based indexing for utils_assign_layers function
+    reach_elevations = pd.to_numeric(
+        DF_reach['strtop'], errors='coerce'
+    ).to_numpy(dtype=float)
+    line_elevations = M.lines.df.set_index('id')
+    missing_line_ids = line_elevations.index[
+        ~np.isfinite(pd.to_numeric(line_elevations['elevup'], errors='coerce'))
+        & ~np.isfinite(pd.to_numeric(line_elevations['elevdn'], errors='coerce'))
+    ]
+    missing_source_elevation = DF_reach['line_id'].isin(missing_line_ids).to_numpy()
+    # SFRmaker represents missing segment elevations as zero in reach_data.
+    reach_elevations[missing_source_elevation] = np.nan
+
     if Pa_Elev_TIF is not None:
         reach_coords = [(float(Xs[int(col)]), float(Ys[int(row)])) for row, col in zip(DF_reach['i'], DF_reach['j'])]
-        elevations = pd.to_numeric(DF_reach['strtop'], errors='coerce').to_numpy(dtype=float)
-        elevations, _ = _fill_missing_elevations_from_raster(
-            elevations,
+        reach_elevations, _ = _fill_missing_elevations_from_raster(
+            reach_elevations,
             reach_coords,
             Pa_Elev_TIF,
             model_crs,
         )
-        elevations = _fill_missing_network_elevations(
-            elevations,
+
+    if Pa_Elev_TIF is not None or not np.isfinite(reach_elevations).all():
+        reach_elevations = _fill_missing_network_elevations(
+            reach_elevations,
             DF_reach['rno'].tolist(),
             DF_reach['outreach'].tolist(),
         )
         reach_Ls = _assign_layers_from_elevations(
-            elevations,
+            reach_elevations,
             DF_reach['i'].to_numpy(dtype=int),
             DF_reach['j'].to_numpy(dtype=int),
             TOPs,
             BOTs,
             DF_reach['strthick'].to_numpy(dtype=float),
         )
-        DF_reach['strtop'] = elevations
+        DF_reach['strtop'] = reach_elevations
     else:
         reach_Ls, strtps = sfr.utils.assign_layers(reach_data=DF_reach, botm_array=BOTs, pad=0)
+
     DF_reach['k'] = reach_Ls
 
     # %% Examples to check if segments were connected to the right cells #666 needs improvement.
