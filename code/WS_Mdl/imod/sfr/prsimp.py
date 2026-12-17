@@ -659,7 +659,7 @@ def connect_SFR_lines_to_MF6(M: Mdl_N, debug_sfr: bool = True):
     ]
     missing_source_elevation = DF_reach['line_id'].isin(missing_line_ids).to_numpy()
     # SFRmaker represents missing segment elevations as zero in reach_data.
-    reach_elevations[missing_source_elevation] = np.nan
+    reach_elevations = pd.to_numeric(DF_reach['strtop'], errors='coerce').to_numpy(dtype=float, copy=True)
 
     if Pa_Elev_TIF is not None:
         reach_coords = [(float(Xs[int(col)]), float(Ys[int(row)])) for row, col in zip(DF_reach['i'], DF_reach['j'])]

@@ -29,7 +29,9 @@ def Diff_TIF(Pa_TIF1, Pa_TIF2, Pa_TIF_Out=None, band_name='Diff', resampling='ne
         continuous surfaces such as groundwater heads.
     """
     Pa_TIF1, Pa_TIF2 = Path(Pa_TIF1), Path(Pa_TIF2)
-    Pa_TIF_Out = Path(Pa_TIF_Out) if Pa_TIF_Out is not None else Pa_TIF1.with_name(f'{Pa_TIF1.stem}_diff.tif')
+    Pa_TIF_Out = (
+        Path(Pa_TIF_Out) if Pa_TIF_Out is not None else Pa_TIF1.with_name(f'{Pa_TIF1.stem}_m_{Pa_TIF2.stem}.tif')
+    )
 
     try:
         resampling_method = Resampling[resampling]
