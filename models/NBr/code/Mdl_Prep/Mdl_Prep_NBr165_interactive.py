@@ -101,39 +101,7 @@ GDF = gpd.read_file(SFR.Pa_Gpkg)
 GDF.head()
 GDF[["ID", "Elv_UStr", "Elv_DStr", "DStr_ID"]].describe(include="all")
 
-# %% [markdown] 5. Fill missing GeoPackage line elevations from the TIFF
-if SFR.Pa_Elev_TIF is not None:
-    GDF_raster_points = [
-        geometry.interpolate(0.5, normalized=True) for geometry in GDF.geometry
-    ]
-    GDF_raster_coords = [(point.x, point.y) for point in GDF_raster_points]
-    GDF_raster_elevations = {}
-    for elevation_column in ("Elv_UStr", "Elv_DStr"):
-        elevations = pd.to_numeric(
-            GDF[elevation_column], errors="coerce"
-        ).to_numpy(dtype=float)
-        elevations, GDF_raster_elevations[elevation_column] = (
-            _fill_missing_elevations_from_raster(
-                elevations,
-                GDF_raster_coords,
-                SFR.Pa_Elev_TIF,
-                GDF.crs,
-            )
-        )
-        GDF[elevation_column] = _fill_missing_network_elevations(
-            elevations,
-            GDF["ID"].tolist(),
-            GDF["DStr_ID"].tolist(),
-        )
-
-NaN_count_UStr = GDF["Elv_UStr"].isna().sum()
-NaN_count_DStr = GDF["Elv_DStr"].isna().sum()
-if NaN_count_UStr > 0 or NaN_count_DStr > 0:
-    raise ValueError(
-        f"Found {NaN_count_UStr} missing upstream and {NaN_count_DStr} missing downstream "
-        "elevations after optional raster processing."
-    )
-
+# %% [markdown] 5. Keep missing GeoPackage elevations for reach-level filling
 GDF[["ID", "Elv_UStr", "Elv_DStr", "DStr_ID"]].describe(include="all")
 
 # %% [markdown] 6. Inspect slope counts and set up elevation correction
@@ -291,6 +259,13 @@ if SFR.Pa_Elev_TIF is not None:
     reach_gpkg_elevations = pd.to_numeric(
         DF_reach["strtop"], errors="coerce"
     ).to_numpy(dtype=float)
+    line_elevations = M.lines.df.set_index("id")
+    missing_line_ids = line_elevations.index[
+        ~np.isfinite(pd.to_numeric(line_elevations["elevup"], errors="coerce"))
+        & ~np.isfinite(pd.to_numeric(line_elevations["elevdn"], errors="coerce"))
+    ]
+    missing_source_elevation = DF_reach["line_id"].isin(missing_line_ids).to_numpy()
+    reach_gpkg_elevations[missing_source_elevation] = np.nan
     reach_elevations, reach_tif_elevations = _fill_missing_elevations_from_raster(
         reach_gpkg_elevations,
         reach_raster_coords,

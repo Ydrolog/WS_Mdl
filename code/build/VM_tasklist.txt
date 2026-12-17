@@ -1,6 +1,8 @@
 1. Check/edit disk drive letters.
 
-2. Open PS7. Navigate to G. Then:
+2. Open PS7.
+Run:
+cd G:
 git init
 git config --global --add safe.directory G:/ # tells git that G: is safe (otherwise next step fails)
 git remote add origin https://github.com/Ydrolog/WS_Mdl.git

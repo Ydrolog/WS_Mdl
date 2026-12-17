@@ -19,7 +19,7 @@ os.environ["PYTHONUNBUFFERED"] = "1"        # Set Python to unbuffered mode (out
 ## Options
 MdlN            =   'NBr152'
 MdlN_B_PoP      =   'NBr151'
-MdlN_SFR_GPkg   =   'NBr143'
+MdlN_SFR_GPkg   =   'NBr165'
 MdlN_MM_B       =   'NBr151'
 
 ## Paths
@@ -71,6 +71,8 @@ Pa_MSW_area_fix         =   r"g:\code\Jupyter\PoP\compare_Ins\area_svat_NBr61.in
 ## Temp files - for completion validation. To re-run a rule, delete the coresponding temp file.
 Pa_temp                 =   M.Pa.Smk.parent / 'temp'
 log_Init                =   Pa_temp / f"Log_init_{MdlN}"
+log_RIV_OBS             =   Pa_temp / f"Log_RIV_OBS_{MdlN}"
+log_DRN_OBS             =   Pa_temp / f"Log_DRN_OBS_{MdlN}"
 log_fix_MSW_area        =   Pa_temp / f"Log_fix_MSW_area_{MdlN}"
 log_no_LST_Out          =   Pa_temp / f"log_no_LST_Out_{MdlN}"
 log_add_SFR_OBS         =   Pa_temp / f"Log_add_SFR_OBS_all_reaches_{MdlN}"
@@ -102,7 +104,7 @@ rule all: # Final rule
         log_upload
 
 ## -- PrP --
-rule log_Init: # Sets status to running, and writes other info about therun. Has to complete before anything else.
+rule log_Init: # Sets status to running, and writes other Sim info. Has to complete before anything else.
     output:
         touch(log_Init)
     run:
@@ -142,6 +144,32 @@ rule Mdl_Prep: # Prepares Sim Ins (from Ins) via BAT file.
         Sim(M, SFR=SFR_Cfg)
 
 ## -- PrSimP --
+rule add_RIV_OBS:
+    input:
+        M.Pa.NAM_Sim,
+    output:
+        log_RIV_OBS
+    run:
+        from WS_Mdl.imod.mf6.obs import add_within_polygon
+        add_within_polygon(Pa_Shp =  r'G:\models\NBr\PoP\common\Pgn\Chaamse_beek\catchment_chaamsebeek_ulvenhout.shp',
+            MdlN = MdlN,
+            Pkg = 'RIV',
+            Opt = """BEGIN OPTIONS\n  DIGITS 4\n  PRINT_INPUT\nEND OPTIONS\n\n""")
+        Path(output[0]).touch() # Create the file to mark the rule as done.
+
+rule add_DRN_OBS:
+    input:
+        M.Pa.NAM_Sim
+    output:
+        log_DRN_OBS
+    run:
+        from WS_Mdl.imod.mf6.obs import add_within_polygon
+        add_within_polygon(Pa_Shp = r'G:\models\NBr\PoP\common\Pgn\Chaamse_beek\catchment_chaamsebeek_ulvenhout.shp',
+            MdlN = MdlN,
+            Pkg = 'DRN',
+            Opt = """BEGIN OPTIONS\n DIGITS 4\n  PRINT_INPUT\nEND OPTIONS\n\n""")
+        Path(output[0]).touch() # Create the file to mark the rule as done.
+
 rule add_HD_OBS_copy: # Copying so I can manually make a file that contains OBS for both OBS Pnts and whole layers.
     input:
         M.Pa.NAM_Sim
@@ -201,6 +229,8 @@ rule no_LST_Out:
 ## -- Sim ---
 rule Sim: # Runs the simulation via BAT file.
     input:
+        log_RIV_OBS,
+        log_DRN_OBS,
         Pa_HD_OBS_Dst,
         log_fix_MSW_area,
         log_add_SFR_OBS,
@@ -307,7 +337,6 @@ rule GXG:
     run:
         GXG_start = max(DT(M.SP_1st_DT.year, 4, 1), M.SP_1st_DT)
         GXG_end = min(DT(M.SP_last_DT.year, 4, 1), M.SP_last_DT)
-        
         if (GXG_end - GXG_start).days > 365:
             from WS_Mdl.imod.pop.hd import c_HD_Bin_GXGs
             c_HD_Bin_GXGs(MdlN) # Calculate GXG and save as TIFs
