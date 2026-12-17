@@ -19,7 +19,7 @@ os.environ["PYTHONUNBUFFERED"] = "1"        # Set Python to unbuffered mode (out
 ## Options
 MdlN            =   'NBr152'
 MdlN_B_PoP      =   'NBr151'
-MdlN_SFR_GPkg   =   'NBr143'
+MdlN_SFR_GPkg   =   'NBr165'
 MdlN_MM_B       =   'NBr151'
 
 ## Paths
