@@ -4,6 +4,8 @@ PoP_multi.py - PoP for KNMI'23 scenarios (members pooled)
 Steps (always run in this order, whatever order you type them in):
     hd            Pooled statistics per scenario (AVG, yearly, yearly percentiles, GXG, percentiles, monthly, daily)
                   -> PoP/Out/<ScN>/
+    daily_export  Daily heads of layer 1 per member
+                  -> PoP/Out/<ScN>/GW_HD_Daily/L1/
     download_ref  Download the reference scenario from Yoda (only needed on a future-scenario VM)
     diff          Diff = future scenario minus reference scenario -> next to the future scenario files
     upload        Upload PoP/Out/<ScN> (incl. Diff files) of the local scenarios to Yoda
@@ -25,6 +27,8 @@ Examples (from the pixi shell; PowerShell):
         python -u PoP_multi.py --scn Hd_2050=NBr131,NBr132,NBr133 --steps hd,upload 2>&1 | Tee-Object log_PoP.txt
     Future-scenario VM, second pass (AFTER the REF VM has finished uploading):
         python -u PoP_multi.py --scn Hd_2050=NBr131,NBr132,NBr133 --steps download_ref,diff,upload 2>&1 | Tee-Object log_PoP_diff.txt
+    Daily export only (on BOTH VMs, each with its own --scn; no diff needed):
+        python -u PoP_multi.py --scn Historic=NBr128,NBr129,NBr130 --steps daily_export,upload 2>&1 | Tee-Object log_daily.txt
 """
 
 import argparse
@@ -33,7 +37,7 @@ import sys
 sys.stdout.reconfigure(encoding='utf-8', line_buffering=True, write_through=True)
 sys.stderr.reconfigure(encoding='utf-8', line_buffering=True, write_through=True)
 
-STEP_ORDER = ['hd', 'download_ref', 'diff', 'upload']
+STEP_ORDER = ['hd', 'daily_export', 'download_ref', 'diff', 'upload']
 
 
 # =====================================================================================================================
@@ -65,7 +69,6 @@ def _layers(text):
         return [int(L) for L in text.split(',') if L.strip()]
     except ValueError:
         raise argparse.ArgumentTypeError(f"--layers must be 'all' or e.g. 1,3,5 (got '{text}')")
-
 
 def _year(text):
     return text if text == 'from_INI' else int(text)
@@ -143,6 +146,14 @@ def main(argv=None):
         for ScN, l_MdlN in a.local.items():
             print(f'===== hd_multi: {ScN} ({", ".join(l_MdlN)}) =====')
             run_hd(a, ScN, l_MdlN)
+
+    if 'daily_export' in a.steps:
+        from hd_daily import c_HD_Daily_Export  # hd_daily.py next to this script
+
+        for ScN, l_MdlN in a.local.items():
+            print(f'===== daily_export: {ScN} ({", ".join(l_MdlN)}) =====')
+            c_HD_Daily_Export(l_MdlN, ScN=ScN, start_year=a.start_year, end_year=a.end_year,
+                              skip_years=a.skip_years)
 
     if 'download_ref' in a.steps:
         if a.ref in a.local:
